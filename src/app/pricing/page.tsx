@@ -68,6 +68,8 @@ export default async function PricingPage() {
                 </p>
                 {!cancelled && <CancelButton />}
               </div>
+            ) : pro ? (
+              <p className="text-sm">Pro is on for your account, free.</p>
             ) : (
               <SubscribeButton />
             )}

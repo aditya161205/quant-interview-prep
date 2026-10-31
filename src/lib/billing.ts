@@ -8,6 +8,8 @@ const KEY_ID = process.env.RAZORPAY_KEY_ID ?? "";
 const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET ?? "";
 const PLAN_ID = process.env.RAZORPAY_PLAN_ID ?? "";
 const WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET ?? "";
+/** Comma-separated emails that get Pro free (sign-in is Google OAuth, so emails are verified). */
+const PRO_EMAILS = (process.env.PRO_EMAILS ?? "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
 
 /** Locks apply only once Razorpay is configured, so a deploy without keys never strands users behind a paywall. */
 export const billingEnabled = Boolean(problemsEnabled && KEY_ID && KEY_SECRET && PLAN_ID);
@@ -25,6 +27,7 @@ export const getAccess = cache(async () => {
   const user = await getApiUser();
   if (!billingEnabled) return { user, pro: true, sub: null as Subscription | null };
   if (!user) return { user, pro: false, sub: null };
+  if (user.email && PRO_EMAILS.includes(user.email.toLowerCase())) return { user, pro: true, sub: null };
   const { data } = await getAdminClient()
     .from("subscriptions")
     .select("subscription_id, status, current_end")

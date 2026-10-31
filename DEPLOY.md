@@ -101,4 +101,12 @@ the three Razorpay variables below are set**, so you can deploy first and switch
 5. **Vercel → Settings → Environment Variables:** add `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
    `RAZORPAY_PLAN_ID` and `RAZORPAY_WEBHOOK_SECRET`, then redeploy.
 
-Test with Razorpay's test keys and test cards, then swap in live keys and a live-mode plan and webhook.
+Test with Razorpay's test keys and test cards, then go live:
+
+1. **Razorpay:** finish account activation (KYC), switch the dashboard to **Live Mode**, and redo steps 2–4 there.
+   Keys, plans and webhooks are separate per mode, so the live ones all differ from the test ones.
+2. **Vercel:** replace all four `RAZORPAY_*` values with the live ones (`RAZORPAY_KEY_ID` starts `rzp_live_`), then redeploy.
+3. **Supabase:** rows in `subscriptions` written in test mode still grant Pro until their `current_end`.
+   Delete them before launch if they aren't real customers.
+
+To give an account Pro free, add its Google email to `PRO_EMAILS` (comma-separated) in Vercel and redeploy.
