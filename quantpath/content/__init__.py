@@ -8,6 +8,7 @@ PROBLEMS:  list of graded coding problems (format documented in runner.py's run_
             "hints", "cases", optional "rtol"/"atol"/"timeout"/"setup"}
 
 TRACKS orders the steps of each path; f* steps (and the options steps t7, t8) appear in both tracks.
+s* steps (statistical inference) are in the Researcher track.
 """
 import importlib
 import pkgutil
@@ -26,7 +27,8 @@ TRACKS = [
         "id": "researcher",
         "title": "Quant Researcher",
         "tagline": "Statistics, econometrics and machine learning for equity alpha, plus volatility modeling and options research.",
-        "steps": ["f1_python", "f2_probability", "f3_expectation", "f4_statistics", "r1_linear_algebra",
+        "steps": ["f1_python", "f2_probability", "f3_expectation", "f4_statistics", "s1_estimation",
+                  "s2_nonparametric", "s3_testing", "s4_bayes", "r1_linear_algebra",
                   "r2_optimization", "r3_regression", "r4_project_factors", "f5_markets", "f6_options",
                   "t7_volatility", "t8_hedging", "r5_stochastic", "r16_vol_surface", "r17_project_surface",
                   "r6_time_series", "r18_vol_forecasting", "r7_ml_foundations", "r8_ml_models", "r9_project_ml",

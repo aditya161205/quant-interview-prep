@@ -49,7 +49,7 @@ Pearson correlation measures linear association and is sensitive to outliers; Sp
 
 ## Finance-specific
 
-- The annualized Sharpe ratio has a standard error of roughly $\sqrt{(1 + SR^2/2)/T}$ with T in years. With SR = 1 you need about 4 years of data just to be 2 standard errors from zero.
+- An annualized Sharpe ratio estimated from daily returns has a standard error of about $1/\sqrt{T}$ with T in years (the Researcher track's Estimation step derives the exact formula). With SR = 1 you need about 4 years of data just to be 2 standard errors from zero.
 - Returns are fat-tailed and autocorrelated in volatility, so normal-theory p-values are optimistic. Prefer robust or resampling methods.
 """
 

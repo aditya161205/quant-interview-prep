@@ -12,7 +12,7 @@ const ROWS = [
   ["Interview problems", "216 of 1,082", "All 1,082"],
   ["Hints and worked solutions", "On free problems", "Everywhere"],
   ["Quant Trader path", "Step 1", "All 20 steps"],
-  ["Quant Researcher path", "Step 1", "All 28 steps"],
+  ["Quant Researcher path", "Step 1", "All 32 steps"],
   ["Market-making games", `${FREE_GAMES} of ${GAMES.length}`, `All ${GAMES.length}`],
 ];
 
