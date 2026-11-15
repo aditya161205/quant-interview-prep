@@ -124,7 +124,7 @@ export const useGameStore = create<GameState>((set, get) => {
       round,
       mmIndex,
       hand,
-      quote: youAreMaker ? null : botQuote(hand.ev),
+      quote: youAreMaker ? null : botQuote(hand.ev, config.difficulty),
       phase: youAreMaker ? "make" : "trade",
       result: null,
       dealId: s.dealId + 1,
@@ -173,11 +173,11 @@ export const useGameStore = create<GameState>((set, get) => {
     // You are the maker → the bots trade against your quote and PnL is settled
     // automatically from that flow.
     submitMarket: (bid, ask) => {
-      const { hand, round } = get();
+      const { hand, round, config } = get();
       if (!hand) return;
       const quote: Quote = { bid, ask };
       const traderIndices = [0, 1, 2, 3].filter((i) => i !== YOU_INDEX);
-      const { trades, makerPnl: pnl } = simulateMakerFlow(quote, hand.trueSum, traderIndices);
+      const { trades, makerPnl: pnl } = simulateMakerFlow(quote, hand.trueSum, traderIndices, config.difficulty);
 
       const perPlayer = [0, 0, 0, 0];
       perPlayer[YOU_INDEX] = pnl;

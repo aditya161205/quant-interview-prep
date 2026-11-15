@@ -64,6 +64,11 @@ export interface TournamentConfig {
   tradeRounds: number;
   infoRounds: number;
   decisionSeconds: number;
+  // Hidden pricing knobs (set by the difficulty preset): how often a quote is near fair, and how far
+  // off the others are (points of mispricing: missMin .. missMin + missSpan - 1).
+  nearFairChance: number;
+  missMin: number;
+  missSpan: number;
 }
 
 export const TOURNAMENT_OPTIONS = {
@@ -76,6 +81,16 @@ export const DEFAULT_TOURNAMENT_CONFIG: TournamentConfig = {
   tradeRounds: 6,
   infoRounds: 2,
   decisionSeconds: 15,
+  nearFairChance: 0.3,
+  missMin: 3,
+  missSpan: 11,
+};
+
+/** Difficulty presets. Medium is the default config. Pricing rounds stay at 6 or fewer: each costs a Monte Carlo run. */
+export const TOURNAMENT_PRESETS: Record<"easy" | "medium" | "hard", TournamentConfig> = {
+  easy: { tradeRounds: 4, infoRounds: 2, decisionSeconds: 20, nearFairChance: 0.1, missMin: 8, missSpan: 9 },
+  medium: DEFAULT_TOURNAMENT_CONFIG,
+  hard: { tradeRounds: 6, infoRounds: 2, decisionSeconds: 10, nearFairChance: 0.5, missMin: 3, missSpan: 6 },
 };
 
 const TRIALS = 15000;
@@ -254,11 +269,11 @@ const ALL_PAIRS: [number, number][] = [
 
 /* -------------------------------- rounds --------------------------------- */
 
-function makeQuote(trueValue: number): Quote {
+function makeQuote(trueValue: number, cfg: TournamentConfig): Quote {
   // Tight two-sided market (spread 2–4) whose midpoint is usually mispriced by
   // a moderate amount — the point is a quick approximate read, not the exact
   // value. ~30% of markets sit roughly fair, the rest are off by 3–13 points.
-  const mag = Math.random() < 0.3 ? randInt(3) : 3 + randInt(11); // 0..2 or 3..13
+  const mag = Math.random() < cfg.nearFairChance ? randInt(3) : cfg.missMin + randInt(cfg.missSpan); // 0..2 or missMin..
   const dir = Math.random() < 0.5 ? -1 : 1;
   const half = 1 + randInt(2); // spread 2 or 4
   const center = clamp(trueValue + dir * mag, 3 + half, 97 - half);
@@ -276,7 +291,7 @@ export function buildGame(cfg: TournamentConfig): GameData {
   for (let i = 0; i < cfg.tradeRounds; i++) {
     const event = pool[i % pool.length];
     const trueValue = pct(probability(matrix, event.test));
-    rounds.push({ kind: "trade", event, trueValue, quote: makeQuote(trueValue) });
+    rounds.push({ kind: "trade", event, trueValue, quote: makeQuote(trueValue, cfg) });
   }
 
   for (let i = 0; i < cfg.infoRounds; i++) {
@@ -487,4 +502,50 @@ export function explainReveal(ev: EventDef, reveal: Reveal, prior: number, trueV
         ? `${nm(reveal.loser)} took a loss, denting its group standing`
         : `it reshuffles the group table around ${nm(reveal.winner)} and ${nm(reveal.loser)}`;
   return `${nm(reveal.winner)} beating ${nm(reveal.loser)} fixes one of the six group results. ${focusNote}, so the fair value ${move} from ${prior} to ${trueValue}.`;
+}
+
+/* --------------------------------- review -------------------------------- */
+
+/** wrong-side: bought/sold with no edge or the wrong way. missed-edge: passed when fair was outside the market. estimate: far outside tolerance. news: called the move the wrong way. */
+export type TournamentMistakeKind = "wrong-side" | "missed-edge" | "estimate" | "news";
+
+export interface TournamentMiss {
+  kind: TournamentMistakeKind;
+  /** 1-based round number. */
+  round: number;
+  outcome: RoundOutcome;
+  /** The call that would have scored best (decision kinds only). */
+  right?: TradeDecision | InfoDecision;
+  /** Points given up compared with playing that round right. */
+  cost: number;
+}
+
+/** The best decision on a pricing round: buy above the ask, sell below the bid, else pass. */
+export function rightTradeDecision(q: Quote, trueValue: number): TradeDecision {
+  return trueValue > q.ask ? "buy" : trueValue < q.bid ? "sell" : "pass";
+}
+
+/** Points the best decision would have earned on a pricing round (10 for a real edge, 6 for a correct pass). */
+const BEST_TRADE_PTS = (r: TradeDecision) => (r === "pass" ? 6 : 10);
+
+/** Everything the player got wrong, one entry per problem, in round order. Costs are points vs the right play. */
+export function tournamentMistakes(history: RoundOutcome[]): TournamentMiss[] {
+  const out: TournamentMiss[] = [];
+  history.forEach((o, i) => {
+    const round = i + 1;
+    if (o.kind === "trade" && o.quote) {
+      const right = rightTradeDecision(o.quote, o.trueValue);
+      if (!o.decisionCorrect) {
+        const kind: TournamentMistakeKind = o.decision === "pass" ? "missed-edge" : "wrong-side";
+        out.push({ kind, round, outcome: o, right, cost: BEST_TRADE_PTS(right) - o.decisionPts });
+      }
+    } else if (o.kind === "info" && o.priorValue != null && !o.decisionCorrect) {
+      const right = actualDirection(o.priorValue, o.trueValue);
+      out.push({ kind: "news", round, outcome: o, right, cost: 8 - o.decisionPts });
+    }
+    if (Math.abs(o.estimate - o.trueValue) > ESTIMATE_TOLERANCE) {
+      out.push({ kind: "estimate", round, outcome: o, cost: 10 - o.estimatePts });
+    }
+  });
+  return out;
 }

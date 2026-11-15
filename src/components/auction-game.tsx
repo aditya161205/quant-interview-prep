@@ -2,15 +2,23 @@
 
 import * as React from "react";
 import { ArrowRight, RotateCcw } from "lucide-react";
-import { HIGH, LOW, adapt, botBid, bounds, breakEven, drawLot, makeBidders, resolve, type Bidder, type Lot, type Outcome } from "@/lib/auction";
+import { HIGH, LOW, adapt, auctionMistakes, botBid, bounds, breakEven, drawLot, makeBidders, resolve, type Bidder, type TableMix, type Lot, type Outcome, type AuctionMistake } from "@/lib/auction";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
-import { ActionPlate, FinalBand, Panel, Scoreboard, Segmented, Stat, Standings, Ticket, Timer } from "@/components/pit/game-kit";
+import { ActionPlate, DifficultyPicker, FinalBand, Panel, Scoreboard, Segmented, Stat, Standings, Ticket, Timer, type Difficulty } from "@/components/pit/game-kit";
+import { GameReview, PriceLine, type Mistake, type ReviewHeadline } from "@/components/game-review";
 import { cn } from "@/lib/utils";
 
 const BOT_NAMES = ["Clara", "Kaito", "Lena", "Omar", "Zane", "Ivy", "Rafa", "Theo", "Viktor", "Ayla", "Jules", "Kofi", "Hugo", "Nora", "Felix", "Marco"];
 
-type Settings = { bidders: number; noise: number; rounds: number; seconds: number };
+type Settings = { difficulty: Difficulty; bidders: number; noise: number; rounds: number; seconds: number };
+
+/** Preset per level: visible settings plus the hidden table mix (odds of Naive / Careful / Sharp bots). */
+const PRESETS: Record<Difficulty, Omit<Settings, "difficulty"> & { mix: TableMix }> = {
+  easy: { bidders: 4, noise: 10, rounds: 5, seconds: 30, mix: { weights: [0.7, 0.25, 0.05], naiveSeat: true } },
+  medium: { bidders: 6, noise: 25, rounds: 10, seconds: 20, mix: { naiveSeat: true } },
+  hard: { bidders: 8, noise: 50, rounds: 15, seconds: 10, mix: { weights: [0.1, 0.3, 0.6], naiveSeat: false } },
+};
 type Played = { lot: Lot; outcome: Outcome };
 type Game = { settings: Settings; bidders: Bidder[]; lot: Lot; outcome: Outcome | null; history: Played[] };
 
@@ -18,11 +26,11 @@ const usd = (x: number) => `${x < 0 ? "−" : ""}$${Math.abs(Math.round(x))}`;
 
 function newGame(settings: Settings): Game {
   const names = ["You", ...[...BOT_NAMES].sort(() => Math.random() - 0.5).slice(0, settings.bidders - 1)];
-  return { settings, bidders: makeBidders(names), lot: drawLot(settings.bidders, settings.noise), outcome: null, history: [] };
+  return { settings, bidders: makeBidders(names, Math.random, PRESETS[settings.difficulty].mix), lot: drawLot(settings.bidders, settings.noise), outcome: null, history: [] };
 }
 
 export function AuctionGame() {
-  const [settings, setSettings] = React.useState<Settings>({ bidders: 6, noise: 25, rounds: 10, seconds: 20 });
+  const [settings, setSettings] = React.useState<Settings>({ difficulty: "medium", ...PRESETS.medium });
   const [game, setGame] = React.useState<Game | null>(null);
   const over = !!game && game.history.length >= game.settings.rounds && !game.outcome;
   useHideRulesWhile(!!game && !over);
@@ -43,6 +51,11 @@ export function AuctionGame() {
   if (!game) {
     return (
       <Ticket onStart={() => setGame(newGame(settings))} startLabel="Open the auction">
+        <DifficultyPicker
+          value={settings.difficulty}
+          onChange={(d) => setSettings({ difficulty: d, ...PRESETS[d] })}
+          hint="Sets bidders, noise, lots, time to bid and how sharp the bots are. Easy: mostly naive bots. Hard: mostly sharp bots."
+        />
         <Segmented label="Bidders" options={[4, 6, 8]} value={settings.bidders} onChange={(v) => setSettings({ ...settings, bidders: v })} />
         <Segmented label="Estimate noise ±$" options={[10, 25, 50]} value={settings.noise} onChange={(v) => setSettings({ ...settings, noise: v })} />
         <Segmented label="Lots" options={[5, 10, 15]} value={settings.rounds} onChange={(v) => setSettings({ ...settings, rounds: v })} />
@@ -228,6 +241,54 @@ function Reveal({ game, lot, outcome, onNext, isLast }: { game: Game; lot: Lot; 
 
 /* ---------------------------------------------------------------- game over */
 
+const plural = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+
+function toMistake(m: AuctionMistake): Mistake {
+  const lot = `Lot ${m.lotNo}`;
+  const marks = [
+    { label: "Your estimate", value: m.est },
+    { label: "Break-even bid", value: m.breakEven, tone: "good" as const },
+    ...(m.bid !== null ? [{ label: "Your bid", value: m.bid, tone: m.bid > m.breakEven ? ("bad" as const) : ("neutral" as const), from: m.bid > m.breakEven ? m.breakEven : undefined }] : []),
+    ...(m.winner > 0 && m.topBid !== null ? [{ label: "Winning bid", value: m.topBid }] : []),
+    { label: "True value", value: m.value, tone: "gold" as const },
+  ];
+  const visual = <PriceLine marks={marks} ariaLabel={`${lot}, ${m.item}: estimate $${m.est}, break-even bid $${m.breakEven}, ${m.bid === null ? "you passed" : `your bid $${m.bid}`}, true value $${m.value}`} />;
+  const right = `Bid about $${m.breakEven} (your estimate shaded by $${m.est - m.breakEven}).`;
+  if (m.kind === "loss")
+    return {
+      id: `auc-${m.lotNo}`,
+      title: `${lot}: won ${m.item} at a loss`,
+      severity: m.cost,
+      costText: usd(-m.cost),
+      costNote: "lost",
+      visual,
+      did: `Bid $${m.bid}, $${m.bid! - m.breakEven} over break-even, and paid $${m.bid} for something worth $${m.value}.`,
+      right,
+    };
+  if (m.kind === "overpaid")
+    return {
+      id: `auc-${m.lotNo}`,
+      title: `${lot}: overbid on ${m.item}, got lucky`,
+      severity: m.cost,
+      costText: usd(-m.cost),
+      costNote: "expected overpay",
+      visual,
+      did: `Bid $${m.bid}, $${m.bid! - m.breakEven} over break-even. It paid this time; on average it loses.`,
+      right,
+    };
+  return {
+    id: `auc-${m.lotNo}`,
+    title: `${lot}: ${m.bid === null ? "passed on" : "underbid on"} ${m.item}`,
+    severity: m.cost,
+    costText: usd(-m.cost),
+    costNote: "profit missed",
+    visual,
+    did: m.bid === null ? `Passed. The lot went for $${m.topBid}, under your break-even.` : `Bid $${m.bid}. It went to someone at $${m.topBid}.`,
+    right: `Bid $${m.breakEven}: it beats every rival bid and would have made $${m.value - m.breakEven}.`,
+    rightLabel: "Right move",
+  };
+}
+
 function GameOver({ game, onAgain }: { game: Game; onAgain: () => void }) {
   useRecordGame();
   const pnl = totals(game);
@@ -237,23 +298,86 @@ function GameOver({ game, onAgain }: { game: Game; onAgain: () => void }) {
   const cursed = mine.filter((h) => h.outcome.profit[0] < 0).length;
   const bids = game.history.flatMap((h) => (h.outcome.bids[0] === null ? [] : [h.lot.estimates[0] - h.outcome.bids[0]!]));
   const shade = bids.length ? bids.reduce((a, b) => a + b, 0) / bids.length : null;
+  const n = game.bidders.length;
+
+  const found = auctionMistakes(game.history, n);
+  const over = found.filter((m) => m.kind !== "missed");
+  const missed = found.filter((m) => m.kind === "missed");
+  const sum = (xs: AuctionMistake[]) => xs.reduce((a, m) => a + m.cost, 0);
+  let headline: ReviewHeadline;
+  if (!found.length) {
+    headline = {
+      clean: true,
+      text: mine.length || game.history.some((h) => h.outcome.bids[0] !== null) ? "No lot cost you money. Clean auction." : "You sat out every lot.",
+      detail: "Every bid was at or under break-even, and you let nothing profitable go.",
+    };
+  } else if (sum(over) >= sum(missed) && over.length) {
+    headline = {
+      text: `You overpaid on ${over.length} of the ${plural(mine.length, "lot")} you won`,
+      detail: `Those bids cost about ${usd(sum(over))} against break-even${missed.length ? `, and you left ${plural(missed.length, "profitable lot")} on the table` : ""}.`,
+    };
+  } else {
+    headline = {
+      text: `You left ${plural(missed.length, "profitable lot")} on the table`,
+      detail: `A break-even bid would have made about ${usd(sum(missed))}${over.length ? `, and you overpaid on ${over.length}` : ""}.`,
+    };
+  }
+
+  const recap = (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm tabular-nums">
+        <thead>
+          <tr className="font-x text-left text-sm font-extrabold uppercase tracking-[0.06em] text-muted">
+            <th className="pb-2">Lot</th>
+            <th className="pb-2 text-right">Est.</th>
+            <th className="pb-2 text-right">Bid</th>
+            <th className="pb-2 text-right">Won by</th>
+            <th className="pb-2 text-right">Value</th>
+            <th className="pb-2 text-right">You</th>
+          </tr>
+        </thead>
+        <tbody>
+          {game.history.map((h, i) => {
+            const w = h.outcome.winner;
+            const p = h.outcome.profit[0];
+            return (
+              <tr key={i} className="border-t border-border">
+                <td className="py-2.5 font-bold">{i + 1}</td>
+                <td className="py-2.5 text-right">${h.lot.estimates[0]}</td>
+                <td className="py-2.5 text-right">{h.outcome.bids[0] === null ? "pass" : `$${h.outcome.bids[0]}`}</td>
+                <td className="py-2.5 text-right">{w < 0 ? "none" : w === 0 ? "You" : game.bidders[w].name}</td>
+                <td className="py-2.5 text-right">${h.lot.value}</td>
+                <td className={cn("font-x py-2.5 text-right font-black", p > 0 && "text-positive", p < 0 && "text-negative")}>{w === 0 ? usd(p) : "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
-    <div className="mx-auto max-w-4xl">
-      <FinalBand
-        title={place === 1 ? "Top of the room" : `You finished #${place}`}
-        figure={usd(pnl[0])}
-        figureLabel={`over ${game.history.length} lots`}
-        actions={<ActionPlate tone="jacket" onClick={onAgain} label="New auction" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat label="Lots won" value={mine.length} />
-          <Stat label="Won at a loss" value={cursed} ok={cursed === 0} />
-          <Stat label="Avg shade" value={shade === null ? "—" : usd(shade)} />
-          <Stat label="Noise" value={`±$${game.settings.noise}`} />
-        </div>
-        <Standings rows={ranked.map(({ b, v }) => ({ name: b.human ? "You" : `${b.name} · ${b.style}`, score: usd(v), you: b.human }))} />
-      </FinalBand>
-    </div>
+    <GameReview
+      code="AUC"
+      headline={headline}
+      mistakes={found.map(toMistake)}
+      recap={{ title: "All lots", children: recap }}
+      top={
+        <FinalBand
+          title={place === 1 ? "Top of the room" : `You finished #${place}`}
+          figure={usd(pnl[0])}
+          figureLabel={`over ${game.history.length} lots`}
+          actions={<ActionPlate tone="jacket" onClick={onAgain} label="New auction" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <Stat label="Lots won" value={mine.length} />
+            <Stat label="Won at a loss" value={cursed} ok={cursed === 0} />
+            <Stat label="Avg shade" value={shade === null ? "—" : usd(shade)} />
+            <Stat label="Noise" value={`±$${game.settings.noise}`} />
+          </div>
+          <Standings rows={ranked.map(({ b, v }) => ({ name: b.human ? "You" : `${b.name} · ${b.style}`, score: usd(v), you: b.human }))} />
+        </FinalBand>
+      }
+    />
   );
 }

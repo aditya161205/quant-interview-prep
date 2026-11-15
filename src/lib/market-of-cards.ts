@@ -11,6 +11,20 @@
 /*  net to zero. The whole deck sums to exactly 2200 (mean 42.31).      */
 /* ------------------------------------------------------------------ */
 
+import type { Difficulty } from "@/lib/difficulty";
+
+/**
+ * Hidden strength knobs per difficulty (medium = the original behaviour).
+ *  - margin: how far your market must be off an AI's fair value before it picks you off.
+ *  - spreadBase/spreadRange: AI quote spread = base + floor(rand * range).
+ *  - blend: weight of the AI's own EV (vs the table mid) in its quote; higher leaks more of its hand.
+ */
+export const MOC_TUNING: Record<Difficulty, { margin: number; spreadBase: number; spreadRange: number; blend: number }> = {
+  easy: { margin: 5, spreadBase: 20, spreadRange: 12, blend: 0.8 },
+  medium: { margin: 3, spreadBase: 16, spreadRange: 12, blend: 0.65 },
+  hard: { margin: 2, spreadBase: 12, spreadRange: 10, blend: 0.5 },
+};
+
 export type Suit = "♠" | "♥" | "♦" | "♣";
 export type Rank =
   | "A" | "2" | "3" | "4" | "5" | "6" | "7"
@@ -113,4 +127,63 @@ export function aiQuote(
 /** The fair value an AI uses to decide whether to pick off your market. */
 export function aiFair(known: Card[]): number {
   return exactTotalEV(sumValue(known), known.length);
+}
+
+/* -------------------------------- review -------------------------------- */
+
+/** The slice of a trade the review needs (the store's Trade satisfies it). */
+export interface MocTrade {
+  round: number;
+  buyer: number; // 0 = you
+  seller: number;
+  price: number;
+  byAi?: boolean;
+  yourFair?: number;
+  quote?: Quote;
+}
+
+export type MocMistakeKind = "picked-off" | "no-edge";
+
+export interface MocMistake {
+  kind: MocMistakeKind;
+  trade: MocTrade;
+  /** Your P&L on this trade at settlement. */
+  pnl: number;
+  /** Points lost (0 when a no-edge trade happened to win). */
+  cost: number;
+  severity: number;
+  /** Edge vs your own fair value per unit (negative = on the wrong side). */
+  edge: number;
+  /** picked-off only: your fair value was on your side of the fill, so the AI simply knew more. */
+  aiKnewMore?: boolean;
+}
+
+/** Your P&L on one trade at settlement. */
+export const mocTradePnl = (t: MocTrade, trueSum: number) => (t.buyer === 0 ? trueSum - t.price : t.price - trueSum);
+
+/**
+ * Classify the trades that hurt you, using the fair value recorded at the time.
+ *  - picked-off: an AI traded against your quote (byAi) and you lost at settlement. Cost = that loss. If your own
+ *    fair value was on the right side of the fill (e.g. you sold above your fair), it was bad luck / better AI
+ *    information, so severity is halved.
+ *  - no-edge: you traded against an AI quote that was at or on the wrong side of your fair value (bought at/above,
+ *    sold at/below). Cost = the settlement loss; if it won anyway it is flagged with cost 0.
+ */
+export function mocMistakes(trades: MocTrade[], trueSum: number): MocMistake[] {
+  const out: MocMistake[] = [];
+  for (const t of trades) {
+    if (t.yourFair === undefined) continue;
+    const pnl = mocTradePnl(t, trueSum);
+    const edge = t.buyer === 0 ? t.yourFair - t.price : t.price - t.yourFair;
+    if (t.byAi) {
+      if (pnl < 0) {
+        const aiKnewMore = edge > 0;
+        out.push({ kind: "picked-off", trade: t, pnl, cost: -pnl, severity: aiKnewMore ? -pnl * 0.5 : -pnl, edge, aiKnewMore });
+      }
+    } else if (edge <= 0) {
+      const cost = Math.max(0, -pnl);
+      out.push({ kind: "no-edge", trade: t, pnl, cost, severity: cost + 0.1, edge });
+    }
+  }
+  return out;
 }

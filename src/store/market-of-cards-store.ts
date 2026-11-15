@@ -7,24 +7,36 @@ import {
   sumValue,
   aiQuote,
   aiFair,
+  exactTotalEV,
   TABLE_MID,
+  MOC_TUNING,
   type Card,
   type Quote,
 } from "@/lib/market-of-cards";
+import type { Difficulty } from "@/lib/difficulty";
 
 export const TOTAL_ROUNDS = 4; // round 1 (no table cards) → reveal → … → round 4
 export const AI_NAMES = ["AI 1", "AI 2", "AI 3"];
 
 export interface MocConfig {
+  difficulty: Difficulty;
   decisionSeconds: number;
   showEV: boolean;
   showLog: boolean;
 }
 export const DEFAULT_MOC_CONFIG: MocConfig = {
+  difficulty: "medium",
   decisionSeconds: 10,
   showEV: false,
   showLog: true,
 };
+/** Visible setup values applied when a difficulty is chosen (AI strength lives in MOC_TUNING). */
+export const MOC_PRESETS: Record<Difficulty, Pick<MocConfig, "difficulty" | "decisionSeconds" | "showEV">> = {
+  easy: { difficulty: "easy", decisionSeconds: 15, showEV: true },
+  medium: { difficulty: "medium", decisionSeconds: 10, showEV: false },
+  hard: { difficulty: "hard", decisionSeconds: 8, showEV: false },
+};
+
 export const MOC_OPTIONS = {
   decisionSeconds: [8, 10, 15],
 } as const;
@@ -46,6 +58,11 @@ export interface Trade {
   buyer: number; // player index (0 = You)
   seller: number;
   price: number;
+  byAi?: boolean; // true when an AI picked off your quote
+  /** Your exact fair value of the 11-card total when the trade happened (for the review). */
+  yourFair?: number;
+  /** byAi: your own quote that got hit. Otherwise: the AI's quote you traded against. */
+  quote?: Quote;
 }
 
 type Phase = "intro" | "quote" | "reactions" | "trade" | "gameover";
@@ -86,6 +103,13 @@ export const useMocStore = create<MocState>((set, get) => {
   function aiKnown(p: Player): Card[] {
     const { table, revealed } = get();
     return [...p.hand, ...table.slice(0, revealed)];
+  }
+
+  /** Your exact EV of the total from your hand plus the table cards revealed so far. */
+  function yourFairNow(): number {
+    const { players, table, revealed } = get();
+    const known = [...players[0].hand, ...table.slice(0, revealed)];
+    return exactTotalEV(sumValue(known), known.length);
   }
 
   function beginRound(round: number) {
@@ -154,23 +178,26 @@ export const useMocStore = create<MocState>((set, get) => {
     },
 
     submitQuote: (bid, ask) => {
-      const { players, trades, round } = get();
+      const { players, trades, round, config } = get();
+      const tune = MOC_TUNING[config.difficulty];
       set({ yourQuote: { bid, ask } });
       append(`You quote: Buy ${bid}, Sell ${ask}.`);
 
       const newTrades: Trade[] = [];
       const reactions: MarketReaction[] = [];
-      const margin = 3;
+      const margin = tune.margin;
+      const yourFair = yourFairNow();
+      const yq: Quote = { bid, ask };
       // AIs pick off your market if it is clearly mispriced against you.
       players.forEach((p, idx) => {
         if (idx === 0) return;
         const fair = aiFair(aiKnown(p));
         if (ask < fair - margin) {
-          newTrades.push({ round, buyer: idx, seller: 0, price: ask });
+          newTrades.push({ round, buyer: idx, seller: 0, price: ask, byAi: true, yourFair, quote: yq });
           reactions.push({ name: p.name, action: "bought", price: ask });
           append(`${p.name} bought from you at ${ask}.`);
         } else if (bid > fair + margin) {
-          newTrades.push({ round, buyer: 0, seller: idx, price: bid });
+          newTrades.push({ round, buyer: 0, seller: idx, price: bid, byAi: true, yourFair, quote: yq });
           reactions.push({ name: p.name, action: "sold", price: bid });
           append(`${p.name} sold to you at ${bid}.`);
         } else {
@@ -182,7 +209,7 @@ export const useMocStore = create<MocState>((set, get) => {
       const yourMid = (bid + ask) / 2;
       const humanBias = yourMid > TABLE_MID + 40 ? 15 : yourMid < TABLE_MID - 40 ? -15 : 0;
       const aiQuotes = players.slice(1).map((p) =>
-        aiQuote(aiKnown(p), { blend: 0.65, spread: 16 + Math.floor(Math.random() * 12), humanBias }),
+        aiQuote(aiKnown(p), { blend: tune.blend, spread: tune.spreadBase + Math.floor(Math.random() * tune.spreadRange), humanBias }),
       );
 
       set({ trades: [...trades, ...newTrades], aiQuotes, reactions, phase: "reactions", currentAi: 0 });
@@ -197,10 +224,10 @@ export const useMocStore = create<MocState>((set, get) => {
       const name = players[aiIdx].name;
 
       if (action === "buy") {
-        set({ trades: [...trades, { round, buyer: 0, seller: aiIdx, price: q.ask }] });
+        set({ trades: [...trades, { round, buyer: 0, seller: aiIdx, price: q.ask, yourFair: yourFairNow(), quote: q }] });
         append(`You bought from ${name} at ${q.ask}.`);
       } else if (action === "sell") {
-        set({ trades: [...trades, { round, buyer: aiIdx, seller: 0, price: q.bid }] });
+        set({ trades: [...trades, { round, buyer: aiIdx, seller: 0, price: q.bid, yourFair: yourFairNow(), quote: q }] });
         append(`You sold to ${name} at ${q.bid}.`);
       } else {
         append(`You passed on ${name}.`);

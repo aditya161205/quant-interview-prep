@@ -6,6 +6,8 @@ import { usePaths } from "@/components/paths/load";
 import { ProgressBar } from "@/components/paths/progress-bar";
 import { useMounted, usePracticeStore } from "@/store/practice-store";
 import { nextStep, trackPct, type PathsState } from "@/lib/paths";
+import { FirmPlates } from "@/components/firm-plates";
+import { GameIcon } from "@/components/game-icon";
 import { FREE_GAMES, GAMES, TRACK_JACKET } from "@/lib/pit";
 
 const FIRMS = ["Jane Street", "Citadel", "Susquehanna International Group", "Optiver", "IMC Trading", "Hudson River Trading"];
@@ -94,6 +96,37 @@ export function HomeFloor({ pro }: { pro: boolean }) {
         </div>
       </section>
 
+      <section className="min-w-0 rounded-2xl bg-[#0c6b45] p-5 text-white shadow-(--shadow-card) sm:p-8">
+        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+          <div>
+            <h2 className="font-xx text-3xl font-black uppercase tracking-[-0.01em] sm:text-5xl">Games</h2>
+            <p className="mt-2 max-w-xl text-sm opacity-90 sm:text-base">
+              {GAMES.length} market-making games and poker, drilled against the clock. Pick one and play.
+            </p>
+          </div>
+          <Link href="/market-making" className="text-sm font-bold opacity-85 hover:opacity-100">
+            All games and filters →
+          </Link>
+        </div>
+        <ul className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {GAMES.map((g, i) => (
+            <li key={g.href} className="group relative flex flex-col gap-4 rounded-xl bg-black/10 p-5 transition-colors hover:bg-black/20">
+              <div className="flex items-start justify-between gap-3">
+                <GameIcon code={g.code} tone="white" className="size-16 transition-transform group-hover:-translate-y-0.5" />
+                {!pro && i >= FREE_GAMES && <Lock className="mt-1 h-4 w-4 opacity-75" aria-label="Pro" />}
+              </div>
+              <div>
+                <Link href={g.href} className="font-x text-lg font-extrabold leading-tight after:absolute after:inset-0 after:content-['']">
+                  {g.title}
+                </Link>
+                <p className="mt-1 text-xs font-semibold opacity-75">{g.kind}</p>
+              </div>
+              <FirmPlates code={g.code} onDark className="mt-auto" />
+            </li>
+          ))}
+        </ul>
+      </section>
+
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <section className="min-w-0 rounded-2xl bg-[#1d3fbf] p-5 text-white sm:p-7 shadow-(--shadow-card) lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -168,33 +201,6 @@ export function HomeFloor({ pro }: { pro: boolean }) {
           </div>
         </section>
 
-        <section className="min-w-0 rounded-2xl bg-[#0c6b45] p-5 text-white sm:p-7 shadow-(--shadow-card) lg:col-span-12">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <h2 className="font-xx text-2xl font-black uppercase tracking-[-0.01em] sm:text-3xl">Games</h2>
-            <Link href="/market-making" className="text-sm font-bold opacity-85 hover:opacity-100">
-              All games →
-            </Link>
-          </div>
-          <ul className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {GAMES.map((g, i) => (
-              <li key={g.href}>
-                <Link
-                  href={g.href}
-                  className="group flex h-full flex-col gap-3 rounded-[8px] bg-black/8 p-4 transition-colors hover:bg-black/15"
-                >
-                  <span className="font-code grid h-11 w-16 place-items-center rounded-[4px] bg-white text-base font-black tracking-[0.04em] text-[#0c6b45]">
-                    {g.code}
-                  </span>
-                  <span className="font-x font-extrabold leading-tight">
-                    {g.title}
-                    {!pro && i >= FREE_GAMES && <Lock className="ml-1.5 inline h-3.5 w-3.5 opacity-70" aria-label="Pro" />}
-                  </span>
-                  <span className="text-xs font-semibold opacity-75">{g.kind}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
       </div>
     </div>
   );

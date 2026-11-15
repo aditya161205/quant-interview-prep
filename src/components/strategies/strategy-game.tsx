@@ -2,15 +2,25 @@
 
 import * as React from "react";
 import { ArrowRight, Check, Flag, Minus, RotateCcw, X } from "lucide-react";
-import { STRATEGIES, makeQuestion, makeQueue, score, type QType, type Question, type Strategy } from "@/lib/strategies";
+import { QTYPES, STRATEGIES, makeQuestion, makeQueue, score, strategyMisses, type PlayedQuestion, type QType, type Question, type Strategy, type StrategyMiss } from "@/lib/strategies";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
-import { ActionPlate, FinalBand, Panel, QuietButton, Scoreboard, Segmented, Stat, Ticket, ToggleRow } from "@/components/pit/game-kit";
+import { ActionPlate, DifficultyPicker, FinalBand, Panel, QuietButton, Scoreboard, Segmented, Stat, Ticket, ToggleRow, type Difficulty } from "@/components/pit/game-kit";
 import { PayoffChart, StrategyCard } from "@/components/strategies/strategy-card";
+import { GameReview, type Mistake, type ReviewHeadline } from "@/components/game-review";
 import { cn } from "@/lib/utils";
 
-type Settings = { rounds: number; advanced: boolean };
-type Played = { q: Question; points: number };
+type Settings = { difficulty: Difficulty; rounds: number; advanced: boolean };
+
+/** Easy asks only the three naming questions; Medium and Hard ask all five types. */
+const EASY_TYPES: QType[] = ["curve", "usecase", "legs"];
+const PRESETS: Record<Difficulty, Omit<Settings, "difficulty">> = {
+  easy: { rounds: 10, advanced: false },
+  medium: { rounds: 20, advanced: false },
+  hard: { rounds: 30, advanced: true },
+};
+const typesOf = (d: Difficulty): QType[] => (d === "easy" ? EASY_TYPES : QTYPES);
+type Played = PlayedQuestion;
 
 const TYPE_LABEL: Record<QType, string> = {
   curve: "Read the curve",
@@ -24,12 +34,12 @@ const deckOf = (s: Settings) => STRATEGIES.filter((x) => s.advanced || !x.advanc
 const fmt = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
 
 export function StrategyGame() {
-  const [settings, setSettings] = React.useState<Settings>({ rounds: 20, advanced: false });
+  const [settings, setSettings] = React.useState<Settings>({ difficulty: "medium", ...PRESETS.medium });
   const [phase, setPhase] = React.useState<"intro" | "playing" | "over">("intro");
   const [log, setLog] = React.useState<Played[]>([]);
   useHideRulesWhile(phase === "playing");
 
-  if (phase === "over") return <GameOver log={log} onAgain={() => setPhase("intro")} />;
+  if (phase === "over") return <GameOver log={log} difficulty={settings.difficulty} onAgain={() => setPhase("intro")} />;
   if (phase === "playing")
     return (
       <Playing
@@ -43,6 +53,11 @@ export function StrategyGame() {
   return (
     <div className="space-y-6">
       <Ticket onStart={() => setPhase("playing")} startLabel="Start" countdown={false} note="Misses come back a few questions later, asked a different way.">
+        <DifficultyPicker
+          value={settings.difficulty}
+          onChange={(d) => setSettings({ difficulty: d, ...PRESETS[d] })}
+          hint="Easy: 10 basic strategies, names only (curve, use case, build). Medium: 20 questions, all five types. Hard: 30 questions with advanced strategies."
+        />
         <Segmented label="Questions" options={[10, 20, 30]} value={settings.rounds} onChange={(v) => setSettings({ ...settings, rounds: v })} />
         <ToggleRow label="Advanced strategies" checked={settings.advanced} onChange={(v) => setSettings({ ...settings, advanced: v })} />
       </Ticket>
@@ -83,7 +98,7 @@ function Library() {
 
 function Playing({ settings, onEnd }: { settings: Settings; onEnd: (log: Played[]) => void }) {
   const deck = React.useMemo(() => deckOf(settings), [settings]);
-  const [queue, setQueue] = React.useState(() => makeQueue(deck, settings.rounds));
+  const [queue, setQueue] = React.useState(() => makeQueue(deck, settings.rounds, Math.random, typesOf(settings.difficulty)));
   const [i, setI] = React.useState(0);
   const [log, setLog] = React.useState<Played[]>([]);
   const [answer, setAnswer] = React.useState<string | string[] | null>(null);
@@ -99,12 +114,12 @@ function Playing({ settings, onEnd }: { settings: Settings; onEnd: (log: Played[
     const p = score(q, a);
     setAnswer(a);
     setRevealed(true);
-    setLog((l) => [...l, { q, points: p }]);
+    setLog((l) => [...l, { q, points: p, answer: a }]);
     // A miss comes back three questions later, asked another way (unless it's already coming back).
     // Repeats add at most half again to the game, so a bad run still ends.
     if (p < 1 && queue.length < Math.round(settings.rounds * 1.5) && !queue.slice(i + 1).some((x) => x.id === st.id)) {
-      const types: QType[] = ["curve", "greeks", "usecase", "legs", "risk"];
-      const other = types.filter((t) => t !== item.type)[Math.floor(Math.random() * 4)];
+      const types = typesOf(settings.difficulty).filter((t) => t !== item.type);
+      const other = types[Math.floor(Math.random() * types.length)];
       setQueue((qu) => [...qu.slice(0, i + 4), { id: st.id, type: other }, ...qu.slice(i + 4)]);
     }
   };
@@ -252,7 +267,7 @@ function Verdict({ q, points }: { q: Question; points: number }) {
 
 /* ---------------------------------------------------------------- game over */
 
-function GameOver({ log, onAgain }: { log: Played[]; onAgain: () => void }) {
+function GameOver({ log, difficulty, onAgain }: { log: Played[]; difficulty: Difficulty; onAgain: () => void }) {
   useRecordGame();
   const points = log.reduce((a, l) => a + l.points, 0);
   const right = log.filter((l) => l.points === 1).length;
@@ -271,45 +286,145 @@ function GameOver({ log, onAgain }: { log: Played[]; onAgain: () => void }) {
       misses.set(l.q.strategy.id, e);
     }
   const review = [...misses.values()].sort((a, b) => b.n - a.n);
-  const byType = (["curve", "greeks", "usecase", "legs", "risk"] as QType[]).map((t) => {
+  const byType = QTYPES.map((t) => {
     const ls = log.filter((l) => l.q.type === t);
     return { t, n: ls.length, p: ls.reduce((a, l) => a + l.points, 0) };
   });
+  const summary = strategyMisses(log);
+  const mistakes = summary.misses.map((m) => missMistake(m, summary.byStrategy.find((b) => b.strategy.id === m.q.strategy.id)?.count ?? 1));
+  const worstType = summary.byType[0];
+  const worstStrat = summary.byStrategy[0];
+  const worstFam = summary.byFamily[0];
+  const typeLine = summary.byType.map((b) => `${TYPE_LABEL[b.type]} ${b.count} of ${b.asked}`).join(", ");
+  const headline: ReviewHeadline = worstType
+    ? {
+        text: `You missed ${summary.misses.length} question${summary.misses.length === 1 ? "" : "s"}, mostly "${TYPE_LABEL[worstType.type]}" (${worstType.count} of ${worstType.asked}).`,
+        detail: `${typeLine}. ${
+          worstStrat.count > 1 ? `${worstStrat.strategy.name} tripped you up ${worstStrat.count} times. ` : ""
+        }${worstFam && summary.byFamily.length > 1 ? `Weakest family: ${FAMILY_LABEL[worstFam.tag] ?? worstFam.tag} strategies. ` : ""}Each miss costs the points of that question.${difficulty === "easy" ? " Easy skips Greeks and Risk questions; try Medium to be asked those too." : ""}`,
+      }
+    : { clean: true, text: "Clean run: every question right.", detail: `${log.length} of ${log.length} right.${difficulty === "easy" ? " Easy skips Greeks and Risk questions; try Medium to be asked those too." : ""}` };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <FinalBand
-        title={`${right} of ${log.length} right`}
-        figure={log.length ? `${Math.round((points / log.length) * 100)}%` : "—"}
-        figureLabel="Score"
-        actions={<ActionPlate tone="jacket" onClick={onAgain} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          {byType.map((b) => (
-            <Stat key={b.t} label={TYPE_LABEL[b.t]} value={b.n ? `${fmt(b.p)}/${b.n}` : "—"} ok={b.n ? b.p === b.n : undefined} />
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <Stat label="Best streak" value={best} />
-          <Stat label="To review" value={review.length} ok={review.length === 0} />
-        </div>
-      </FinalBand>
-
-      {review.length > 0 && (
-        <Panel title="Review these" meta={<span className="text-xs text-muted">Missed at least once</span>}>
-          <div className="-my-2 divide-y divide-border">
-            {review.map(({ st, n }) => (
-              <details key={st.id} className="group py-3">
-                <summary className="flex cursor-pointer items-center justify-between gap-3">
-                  <span className="font-x font-extrabold">{st.name}</span>
-                  <span className="text-xs text-muted">missed {n}×</span>
-                </summary>
-                <StrategyCard st={st} className="pt-4" />
-              </details>
+    <GameReview
+      code="STR"
+      headline={headline}
+      mistakes={mistakes}
+      top={
+        <FinalBand
+          title={`${right} of ${log.length} right`}
+          figure={log.length ? `${Math.round((points / log.length) * 100)}%` : "—"}
+          figureLabel="Score"
+          actions={<ActionPlate tone="jacket" onClick={onAgain} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {byType.map((b) => (
+              <Stat key={b.t} label={TYPE_LABEL[b.t]} value={b.n ? `${fmt(b.p)}/${b.n}` : "—"} ok={b.n ? b.p === b.n : undefined} />
             ))}
           </div>
-        </Panel>
-      )}
-    </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Stat label="Best streak" value={best} />
+            <Stat label="To review" value={review.length} ok={review.length === 0} />
+          </div>
+        </FinalBand>
+      }
+      recap={
+        review.length > 0
+          ? {
+              title: `Strategy review (${review.length})`,
+              children: (
+                <div className="-my-2 divide-y divide-border">
+                  {review.map(({ st, n }) => (
+                    <details key={st.id} className="group py-3">
+                      <summary className="flex cursor-pointer items-center justify-between gap-3">
+                        <span className="font-x text-base font-extrabold">{st.name}</span>
+                        <span className="text-sm text-muted">missed {n}×</span>
+                      </summary>
+                      <StrategyCard st={st} className="pt-4" />
+                    </details>
+                  ))}
+                </div>
+              ),
+            }
+          : undefined
+      }
+    />
   );
+}
+
+const FAMILY_LABEL: Record<string, string> = {
+  bull: "bullish",
+  bear: "bearish",
+  income: "income",
+  "bear-income": "bearish income",
+  hedge: "hedging",
+  "long-vol": "long volatility",
+  "short-vol": "short volatility",
+  time: "time spread",
+};
+
+const answerText = (a: string | string[] | null) => (a === null ? "No answer" : Array.isArray(a) ? a.join(" · ") : a);
+
+/** One missed question as a card: the situation as shown, your answer vs the right one. */
+function missMistake(m: StrategyMiss, strategyMisses: number): Mistake {
+  const q = m.q;
+  const st = q.strategy;
+  const title = `${TYPE_LABEL[q.type]}: ${st.name}${strategyMisses > 1 ? ` (missed ${strategyMisses}× this game)` : ""}`;
+  const lostText = m.lost < 1 ? `−${m.lost.toFixed(2).replace(/0$/, "")} pt` : "−1 pt";
+  const common = { id: `${m.index}-${st.id}-${q.type}`, title, severity: m.severity, costText: lostText, costNote: m.lost < 1 ? "partly right" : "lost" };
+
+  if (q.kind === "grid") {
+    const given = Array.isArray(m.answer) ? m.answer : [];
+    return {
+      ...common,
+      visual: (
+        <div className="space-y-3">
+          <p className="text-base font-bold leading-snug">{q.prompt}</p>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-muted">
+                <th className="py-1 pr-2 font-bold" scope="col">Row</th>
+                <th className="py-1 pr-2 font-bold" scope="col">You</th>
+                <th className="py-1 font-bold" scope="col">Right</th>
+              </tr>
+            </thead>
+            <tbody>
+              {q.rows.map((row, r) => {
+                const ok = q.accept[r].includes(given[r]);
+                return (
+                  <tr key={row} className="border-t border-border">
+                    <th scope="row" className="py-2 pr-2 text-left font-bold">{row}</th>
+                    <td className={cn("font-xx py-2 pr-2 text-lg font-black", ok ? "text-positive" : "text-negative")}>
+                      {given[r] ?? "—"} {ok ? "✓" : "✗"}
+                    </td>
+                    <td className="font-xx py-2 text-lg font-black">{q.answer[r]}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ),
+    };
+  }
+
+  return {
+    ...common,
+    visual: (
+      <div className="space-y-3">
+        {q.type === "curve" ? (
+          <>
+            <p className="text-base font-bold">{q.prompt}</p>
+            <PayoffChart st={st} height={150} />
+          </>
+        ) : (
+          <p className="text-base font-bold leading-snug">{q.type === "usecase" ? `“${q.prompt}”` : q.prompt}</p>
+        )}
+      </div>
+    ),
+    did: <span className="break-words">{answerText(m.answer)}</span>,
+    right: <span className="break-words">{q.answer}</span>,
+    didLabel: "You answered",
+    rightLabel: "Correct answer",
+  };
 }

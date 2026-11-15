@@ -3,7 +3,9 @@
 import * as React from "react";
 import { ArrowRight, Check, Minus, X } from "lucide-react";
 import { ActionPlate } from "@/components/pit/game-kit";
-import { GROUP_HINT, answerText, grade, type Answer, type Coaching, type Part, type Question } from "@/lib/poker/coach";
+import { PokerCard } from "@/components/poker/poker-card";
+import type { Mistake } from "@/components/game-review";
+import { GROUP_HINT, answerText, grade, type Answer, type Coaching, type DecisionLeak, type LeakKind, type Part, type Question } from "@/lib/poker/coach";
 import { cn } from "@/lib/utils";
 
 const PARTS: Part[] = ["My hand", "Their hand", "Compare", "Decision"];
@@ -247,4 +249,120 @@ function Feedback({ q, score }: { q: Question; score: number }) {
       )}
     </div>
   );
+}
+
+/* -------------------------------------------------------- game-over review */
+
+const KIND_ACTION: Record<LeakKind, string> = { "bad-fold": "Folded", "bad-call": "Called", "bad-raise": "Raised" };
+const STREET_WORD: Record<string, string> = { flop: "flop", turn: "turn", river: "river" };
+
+function OddsBar({ label, value, tone }: { label: string; value: number; tone: "good" | "bad" | "neutral" }) {
+  return (
+    <div className="grid grid-cols-[6.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-3 sm:grid-cols-[9rem_minmax(0,1fr)_4rem]">
+      <span className="text-sm font-bold leading-tight">{label}</span>
+      <span aria-hidden className="block h-4 overflow-hidden rounded-[3px] bg-surface-2">
+        <span
+          className={cn("block h-full rounded-[3px]", tone === "good" ? "bg-positive" : tone === "bad" ? "bg-negative" : "bg-foreground/40")}
+          style={{ width: `${Math.max(2, Math.min(100, Math.round(value * 100)))}%` }}
+        />
+      </span>
+      <span className="font-xx text-right text-xl font-black tabular-nums">{Math.round(value * 100)}%</span>
+    </div>
+  );
+}
+
+const actionText = (l: DecisionLeak) => (l.action.type === "fold" ? "Folded" : l.action.type === "call" ? `Called ${l.toCall}` : `Raised to ${l.action.to ?? "?"}`);
+
+/** One clear decision error as a card: your cards and the board, the price, equity against it, and what the coach would do. */
+export function leakMistake(l: DecisionLeak, i: number): Mistake {
+  const good = l.kind === "bad-fold";
+  const ev = Math.round(l.evLost);
+  const title =
+    l.kind === "bad-fold"
+      ? `Folded on the ${STREET_WORD[l.street]} with the price to call`
+      : l.kind === "bad-call"
+        ? `Called on the ${STREET_WORD[l.street]} without the equity`
+        : `Raised on the ${STREET_WORD[l.street]} with far too little equity`;
+  return {
+    id: `${l.hand}-${l.street}-${i}`,
+    title: `Hand ${l.hand}: ${title}`,
+    severity: l.evLost,
+    costText: `${l.kind === "bad-raise" ? "≥ " : ""}−${ev}`,
+    costNote: "chips (est. EV)",
+    visual: (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+          <div>
+            <p className="mb-1 text-sm font-bold text-muted">Your hand</p>
+            <div className="flex gap-1">
+              {l.hole.map((c) => (
+                <PokerCard key={c} card={c} size="md" className="ring-1 ring-border shadow-(--shadow-raised)" />
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="mb-1 text-sm font-bold text-muted">Board ({l.street})</p>
+            <div className="flex gap-1">
+              {l.board.map((c) => (
+                <PokerCard key={c} card={c} size="md" className="ring-1 ring-border shadow-(--shadow-raised)" />
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-[8px] bg-surface-2 px-4 py-2">
+            <p className="text-sm text-muted">Pot</p>
+            <p className="font-xx text-2xl font-black tabular-nums">{l.pot}</p>
+          </div>
+          <div className="rounded-[8px] bg-surface-2 px-4 py-2">
+            <p className="text-sm text-muted">To call</p>
+            <p className="font-xx text-2xl font-black tabular-nums">{l.toCall}</p>
+          </div>
+        </div>
+        <div className="space-y-2" role="group" aria-label={`Your equity ${Math.round(l.equity * 100)} percent, needed ${Math.round(l.need * 100)} percent`}>
+          <OddsBar label="Your equity" value={l.equity} tone={good ? "good" : "bad"} />
+          <OddsBar label="Needed to call" value={l.need} tone="neutral" />
+          <p className="text-sm text-muted">
+            Needed = {l.toCall} ÷ ({l.pot} + {l.toCall}). Equity is an estimate against the hands their betting suggests.
+          </p>
+        </div>
+      </div>
+    ),
+    did: actionText(l),
+    right:
+      l.kind === "bad-fold"
+        ? `${l.equity >= 0.65 ? "Call or raise" : "Call"}: about +${ev} chips on average`
+        : l.kind === "bad-call"
+          ? `Fold: calling loses about ${ev} chips on average`
+          : `Fold: even calling loses about ${ev} chips; raising risks more`,
+    didLabel: KIND_ACTION[l.kind] === "Folded" ? "You folded" : "You did",
+    rightLabel: "Coach's move",
+  };
+}
+
+export function leakHeadline(leaks: DecisionLeak[], reviewed: number): { text: string; detail: string; clean?: boolean } {
+  if (!leaks.length)
+    return reviewed
+      ? { clean: true, text: `No clear mistakes in ${reviewed} decision${reviewed === 1 ? "" : "s"} facing a bet.`, detail: "Judged on pot odds against your equity at the time, not on how the hands ended." }
+      : { clean: true, text: "No post-flop bets to judge this game.", detail: "The review checks your calls, folds and raises against a bet from the flop on." };
+  const by = new Map<LeakKind, { n: number; ev: number }>();
+  for (const l of leaks) {
+    const e = by.get(l.kind) ?? { n: 0, ev: 0 };
+    e.n++;
+    e.ev += l.evLost;
+    by.set(l.kind, e);
+  }
+  const [kind, top] = [...by.entries()].sort((a, b) => b[1].ev - a[1].ev)[0];
+  const plural = top.n === 1 ? "" : "s";
+  const text =
+    kind === "bad-fold"
+      ? `You folded ${top.n} hand${plural} that ${top.n === 1 ? "was" : "were"} good enough to call.`
+      : kind === "bad-call"
+        ? `You called ${top.n} time${plural} when the pot odds said fold.`
+        : `You raised ${top.n} time${plural} with far too little equity.`;
+  const total = Math.round(leaks.reduce((a, l) => a + l.evLost, 0));
+  return {
+    text,
+    detail: `${leaks.length} clear error${leaks.length === 1 ? "" : "s"} in ${reviewed} decisions facing a bet, about ${total} chips of expected value. Judged on the numbers at the time, never on whether the hand won.`,
+  };
 }

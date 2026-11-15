@@ -253,3 +253,100 @@ export function settle(g: Figgie): Figgie {
   };
   return n;
 }
+
+/* ----------------------------------------------------------------- review */
+
+/** What the review needs to know about one settled round, from the human's seat (player 0). */
+export interface RoundRecord {
+  round: number;
+  goal: Suit;
+  twelve: Suit;
+  eight: Suit;
+  dealt: Hand;
+  end: Hand;
+  /** Only the trades the human was part of. */
+  trades: Trade[];
+  /** Goal cards held by every player at the end. */
+  goalCounts: number[];
+  /** Profit this round for the human (cash after payout minus cash before the ante). */
+  net: number;
+}
+
+/** Snapshot a settled round for the end-of-game review. */
+export function recordRound(g: Figgie, me = 0): RoundRecord | null {
+  if (!g.result) return null;
+  return {
+    round: g.round,
+    goal: g.result.goal,
+    twelve: g.layout.twelve,
+    eight: g.layout.eight,
+    dealt: { ...g.players[me].dealt },
+    end: { ...g.players[me].hand },
+    trades: g.trades.filter((t) => t.buyer === me || t.seller === me),
+    goalCounts: [...g.result.goalCounts],
+    net: g.result.net[me],
+  };
+}
+
+/**
+ * misread-goal: you ended holding more bought non-goal cards than bought goal cards. Cost is what you paid for
+ * the non-goal cards you were left holding (they pay $0).
+ * overpaid-goal: bought goal cards above their $10 value. Cost is the overpay.
+ * sold-goal-cheap: sold goal cards below $10. Cost is the shortfall.
+ */
+export type FiggieMistakeKind = "misread-goal" | "overpaid-goal" | "sold-goal-cheap";
+
+export interface FiggieMiss {
+  kind: FiggieMistakeKind;
+  record: RoundRecord;
+  /** Dollars lost against the cards' real value. */
+  cost: number;
+  /** The trades behind the cost (yours), in order. */
+  trades: Trade[];
+  /** misread-goal: non-goal cards you bought and kept, and the goal cards you bought and kept. */
+  keptNonGoal?: number;
+  keptGoal?: number;
+  /** misread-goal: the non-goal suit you piled into most. */
+  suit?: Suit;
+}
+
+/** Every mistake the human made across the settled rounds, in round order. */
+export function figgieMistakes(rounds: RoundRecord[]): FiggieMiss[] {
+  const out: FiggieMiss[] = [];
+  for (const r of rounds) {
+    const goal = r.goal;
+    // Cards bought and still held, per suit, valued at their average purchase price.
+    let keptNonGoal = 0;
+    let paid = 0;
+    const perSuit: Partial<Record<Suit, { kept: number; paid: number; trades: Trade[] }>> = {};
+    for (const s of SUITS) {
+      if (s === goal) continue;
+      const buys = r.trades.filter((t) => t.suit === s && t.buyer === 0);
+      const kept = Math.min(buys.length, Math.max(0, r.end[s] - r.dealt[s]));
+      if (kept <= 0) continue;
+      const avg = buys.reduce((a, t) => a + t.price, 0) / buys.length;
+      perSuit[s] = { kept, paid: avg * kept, trades: buys };
+      keptNonGoal += kept;
+      paid += avg * kept;
+    }
+    const goalBuys = r.trades.filter((t) => t.suit === goal && t.buyer === 0);
+    const keptGoal = Math.min(goalBuys.length, Math.max(0, r.end[goal] - r.dealt[goal]));
+    if (keptNonGoal >= 2 && keptNonGoal > keptGoal) {
+      const top = (Object.entries(perSuit) as [Suit, { kept: number; paid: number; trades: Trade[] }][]).sort((a, b) => b[1].kept - a[1].kept)[0];
+      out.push({
+        kind: "misread-goal",
+        record: r,
+        cost: Math.round(paid),
+        trades: Object.values(perSuit).flatMap((v) => v!.trades),
+        keptNonGoal,
+        keptGoal,
+        suit: top[0],
+      });
+    }
+    const over = goalBuys.filter((t) => t.price > GOAL_CARD_VALUE);
+    if (over.length) out.push({ kind: "overpaid-goal", record: r, cost: over.reduce((a, t) => a + t.price - GOAL_CARD_VALUE, 0), trades: over });
+    const cheap = r.trades.filter((t) => t.suit === goal && t.seller === 0 && t.price < GOAL_CARD_VALUE);
+    if (cheap.length) out.push({ kind: "sold-goal-cheap", record: r, cost: cheap.reduce((a, t) => a + GOAL_CARD_VALUE - t.price, 0), trades: cheap });
+  }
+  return out;
+}

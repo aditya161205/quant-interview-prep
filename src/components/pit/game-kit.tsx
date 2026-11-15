@@ -4,6 +4,7 @@ import * as React from "react";
 import { Play } from "lucide-react";
 import { Countdown as StartCountdown } from "@/components/countdown";
 import { cn } from "@/lib/utils";
+import type { Difficulty } from "@/lib/difficulty";
 
 /**
  * The Pit's game parts, shared by the market-making games: an order ticket for setup, plates for options, a heavy
@@ -79,6 +80,45 @@ export function Segmented<T extends number>({
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+export type { Difficulty };
+
+const DIFFICULTIES: readonly Difficulty[] = ["easy", "medium", "hard"];
+
+/** Easy / Medium / Hard as three large plates; sits at the top of a Ticket. `hint` says what the level changes. */
+export function DifficultyPicker({
+  value,
+  onChange,
+  hint,
+}: {
+  value: Difficulty;
+  onChange: (v: Difficulty) => void;
+  hint?: React.ReactNode;
+}) {
+  return (
+    <div className="py-5">
+      <div className="font-x mb-3 text-sm font-extrabold uppercase tracking-[0.06em]">Difficulty</div>
+      <div role="radiogroup" aria-label="Difficulty" className="grid grid-cols-3 gap-2">
+        {DIFFICULTIES.map((d) => (
+          <button
+            key={d}
+            type="button"
+            role="radio"
+            aria-checked={value === d}
+            onClick={() => onChange(d)}
+            className={cn(
+              "font-xx h-14 rounded-[6px] px-3 text-lg font-black uppercase tracking-[0.02em] transition-colors",
+              value === d ? "bg-jacket text-jacket-ink" : "bg-surface-2 text-foreground hover:bg-border",
+            )}
+          >
+            {d}
+          </button>
+        ))}
+      </div>
+      {hint && <p className="mt-3 text-sm text-muted">{hint}</p>}
     </div>
   );
 }

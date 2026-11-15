@@ -51,7 +51,10 @@ export const NUM_CARDS = 3; // default cards in the instrument
 export const MIN_SPREAD = 1;
 export const MAX_SPREAD = 6;
 
+import type { Difficulty } from "@/lib/difficulty";
+
 export interface GameConfig {
+  difficulty: Difficulty;
   numCards: number;
   totalRounds: number;
   makeSeconds: number; // time to quote a market when you are the maker
@@ -59,6 +62,7 @@ export interface GameConfig {
 }
 
 export const DEFAULT_CONFIG: GameConfig = {
+  difficulty: "medium",
   numCards: 3,
   totalRounds: 8,
   makeSeconds: 15,
@@ -71,6 +75,37 @@ export const CONFIG_OPTIONS = {
   makeSeconds: [10, 15, 20],
   tradeSeconds: [15, 20, 30],
 } as const;
+
+/**
+ * Hidden strength knobs per difficulty. Medium reproduces the original
+ * behaviour exactly.
+ *  - bot quotes: spread range + skew span (skew = round((rand-0.5)*span), so
+ *    a bigger span means the bot is more often off-centre = clearer edge).
+ *  - maker flow: chance of uninformed noise flow when you bracket the sum, the
+ *    cap on lots an informed bot trades, and the divisor of the mispricing
+ *    that sizes them (smaller divisor = bigger informed trades).
+ */
+export interface Tuning {
+  botMinSpread: number;
+  botMaxSpread: number;
+  botSkewSpan: number;
+  noiseProb: number;
+  informedCap: number;
+  informedDiv: number;
+}
+
+export const TUNING: Record<Difficulty, Tuning> = {
+  easy: { botMinSpread: 1, botMaxSpread: 4, botSkewSpan: 6, noiseProb: 0.8, informedCap: 2, informedDiv: 4 },
+  medium: { botMinSpread: MIN_SPREAD, botMaxSpread: MAX_SPREAD, botSkewSpan: 3, noiseProb: 0.6, informedCap: 3, informedDiv: 3 },
+  hard: { botMinSpread: 2, botMaxSpread: 6, botSkewSpan: 2, noiseProb: 0.45, informedCap: 4, informedDiv: 2 },
+};
+
+/** Visible setup values applied when a difficulty is chosen. */
+export const PRESETS: Record<Difficulty, GameConfig> = {
+  easy: { difficulty: "easy", numCards: 2, totalRounds: 4, makeSeconds: 20, tradeSeconds: 30 },
+  medium: DEFAULT_CONFIG,
+  hard: { difficulty: "hard", numCards: 5, totalRounds: 12, makeSeconds: 10, tradeSeconds: 15 },
+};
 
 export function buildDeck(): Card[] {
   const deck: Card[] = [];
@@ -135,11 +170,12 @@ export interface Quote {
  * noisy spread that respects the min/max spread rules. Occasionally it is a
  * touch off-center — which is the edge you are hunting for as a trader.
  */
-export function botQuote(ev: number): Quote {
+export function botQuote(ev: number, difficulty: Difficulty = "medium"): Quote {
+  const t = TUNING[difficulty];
   const spread =
-    MIN_SPREAD +
-    Math.floor(Math.random() * (MAX_SPREAD - MIN_SPREAD + 1));
-  const skew = Math.round((Math.random() - 0.5) * 3); // -1..+1 ish mispricing
+    t.botMinSpread +
+    Math.floor(Math.random() * (t.botMaxSpread - t.botMinSpread + 1));
+  const skew = Math.round((Math.random() - 0.5) * t.botSkewSpan); // mispricing
   const mid = Math.round(ev) + skew;
   const bid = mid - Math.ceil(spread / 2);
   const ask = bid + spread;
@@ -224,20 +260,22 @@ export function simulateMakerFlow(
   quote: Quote,
   trueSum: number,
   traderIndices: number[],
+  difficulty: Difficulty = "medium",
 ): { trades: BotTrade[]; makerPnl: number } {
   const { bid, ask } = quote;
   const trades: BotTrade[] = [];
+  const t = TUNING[difficulty];
   let makerPnl = 0;
 
   for (const player of traderIndices) {
     let trade: BotTrade;
     if (trueSum > ask) {
-      const qty = Math.min(3, 1 + Math.floor((trueSum - ask) / 3));
+      const qty = Math.min(t.informedCap, 1 + Math.floor((trueSum - ask) / t.informedDiv));
       trade = { player, action: "buy", qty, price: ask, makerDelta: (ask - trueSum) * qty };
     } else if (trueSum < bid) {
-      const qty = Math.min(3, 1 + Math.floor((bid - trueSum) / 3));
+      const qty = Math.min(t.informedCap, 1 + Math.floor((bid - trueSum) / t.informedDiv));
       trade = { player, action: "sell", qty, price: bid, makerDelta: (trueSum - bid) * qty };
-    } else if (Math.random() < 0.6) {
+    } else if (Math.random() < t.noiseProb) {
       // bracketed → uninformed noise flow you profit from
       if (Math.random() < 0.5) {
         trade = { player, action: "buy", qty: 1, price: ask, makerDelta: ask - trueSum };
@@ -252,4 +290,67 @@ export function simulateMakerFlow(
   }
 
   return { trades, makerPnl };
+}
+
+/* ------------------------------- review --------------------------------- */
+
+/** The slice of a finished round the review needs (the store's RoundRecord satisfies it). */
+export interface CtgRound {
+  round: number;
+  role: "maker" | "trader";
+  quote: Quote | null;
+  action?: TradeAction;
+  qty?: number;
+  trueSum: number;
+  ev: number;
+  actualPnl: number;
+  finalPnl: number;
+  timedOut: boolean;
+  penalized?: boolean;
+  guessedPnl?: number | null;
+  guessedSettlement?: number | null;
+}
+
+export type CtgMistakeKind = "no-edge" | "picked-off" | "wrong-pnl";
+
+export interface CtgMistake {
+  kind: CtgMistakeKind;
+  round: CtgRound;
+  /** Points lost to this mistake (0 when a no-edge trade happened to win). */
+  cost: number;
+  /** Ranking weight: cost, shrunk for losses that were mostly variance. */
+  severity: number;
+  /** no-edge: edge per unit vs fair value (<= 0). picked-off: true when fair value sat inside your quote. */
+  edge?: number;
+  fairInside?: boolean;
+}
+
+/**
+ * Classify what went wrong, from the round records only.
+ *  - no-edge: bought at or above fair value, or sold at or below it (edge <= 0). Cost = the realised loss;
+ *    a no-edge trade that won is still flagged (cost 0) because the trade was luck, not skill.
+ *  - picked-off: you were the maker and the final sum landed outside your quote at a loss. Cost = that loss;
+ *    if fair value was inside your quote it counts half for ranking (mostly variance).
+ *  - wrong-pnl: your P/L answer was wrong. Cost = the flat penalty.
+ */
+export function ctgMistakes(history: CtgRound[], penalty: number): CtgMistake[] {
+  const out: CtgMistake[] = [];
+  for (const r of history) {
+    if (r.timedOut) continue;
+    const q = r.quote;
+    if (r.role === "trader" && q && r.action && r.action !== "skip") {
+      const edge = r.action === "buy" ? r.ev - q.ask : q.bid - r.ev;
+      if (edge <= 0) {
+        const cost = Math.max(0, -r.actualPnl);
+        out.push({ kind: "no-edge", round: r, cost, severity: cost + 0.1, edge });
+      }
+      if (r.penalized) out.push({ kind: "wrong-pnl", round: r, cost: penalty, severity: penalty });
+    }
+    if (r.role === "maker" && q && (r.trueSum > q.ask || r.trueSum < q.bid) && r.actualPnl < 0) {
+      const fairInside = r.ev >= q.bid && r.ev <= q.ask;
+      const cost = -r.actualPnl;
+      out.push({ kind: "picked-off", round: r, cost, severity: fairInside ? cost * 0.5 : cost, fairInside });
+    }
+  }
+  return out;
 }

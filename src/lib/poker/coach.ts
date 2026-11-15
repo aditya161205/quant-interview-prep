@@ -877,3 +877,79 @@ export function reviewQuestion(verdicts: Verdict[], net: number): Question {
     ].filter(Boolean),
   };
 }
+
+/* ------------------------------------------------------- end-of-game review */
+
+/** One decision you made facing a bet after the flop, kept as a snapshot of the table just before you acted. */
+export interface RecordedDecision {
+  game: Game;
+  action: Action;
+  /** Learning mode already ran the coach on this decision. */
+  summary?: Summary;
+}
+
+export type LeakKind = "bad-fold" | "bad-call" | "bad-raise";
+
+/** A decision the numbers say was a clear error. EV figures are one-street estimates in chips. */
+export interface DecisionLeak {
+  kind: LeakKind;
+  hand: number;
+  street: Street;
+  hole: Card[];
+  board: Card[];
+  pot: number;
+  toCall: number;
+  equity: number;
+  need: number;
+  /** Estimated chips given up against the coach's move. For a raise, a lower bound. */
+  evLost: number;
+  action: Action;
+}
+
+/** Equity must clear (or miss) pot odds by this much before a decision is called a clear error (judge itself allows 3 points). */
+export const CLEAR_MARGIN = 0.08;
+
+/** Only decisions after the flop facing a bet have a price to judge; record these (free: a reference to an immutable Game). */
+export function isReviewable(g: Game): boolean {
+  return g.street !== "preflop" && g.phase === "betting" && g.toAct === 0 && legal(g, 0).callAmount > 0;
+}
+
+/** Judges one recorded decision. Returns a leak only when the coach's numbers call it a clear error (never because it lost). */
+export function reviewDecision(d: RecordedDecision): DecisionLeak | null {
+  const g = d.game;
+  if (!isReviewable(g)) return null;
+  const L = legal(g, 0);
+  const c = L.callAmount;
+  const s = d.summary ?? coach(g, false).summary;
+  if (s.need === null) return null;
+  const pot = s.pot;
+  const ev = s.equity * (pot + c) - c; // EV of calling now, one street
+  const v = judge(s, d.action, c);
+  let kind: LeakKind | null = null;
+  if (d.action.type === "fold" && !v.good && s.equity - s.need >= CLEAR_MARGIN) kind = "bad-fold";
+  else if (d.action.type === "call" && !v.good && s.need - s.equity >= CLEAR_MARGIN) kind = "bad-call";
+  else if (d.action.type === "raise" && !v.good && s.need - s.equity >= CLEAR_MARGIN && !s.semi) kind = "bad-raise";
+  if (!kind) return null;
+  return {
+    kind,
+    hand: g.handNo,
+    street: g.street,
+    hole: g.players[0].hole,
+    board: g.board,
+    pot,
+    toCall: c,
+    equity: s.equity,
+    need: s.need,
+    evLost: Math.abs(ev),
+    action: d.action,
+  };
+}
+
+/**
+ * Reviews decisions one at a time (each runs a short Monte Carlo, ~15-70 ms), so a caller can yield between them.
+ * Recorded decisions are sampled down to `max`, keeping the biggest pots first.
+ */
+export function pickDecisions(all: RecordedDecision[], max = 60): RecordedDecision[] {
+  if (all.length <= max) return all;
+  return [...all].sort((a, b) => potTotal(b.game) - potTotal(a.game)).slice(0, max);
+}

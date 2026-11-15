@@ -8,18 +8,21 @@ import {
   TOTAL_ROUNDS,
   DEFAULT_MOC_CONFIG,
   MOC_OPTIONS,
+  MOC_PRESETS,
   type MocConfig,
   type Player,
 } from "@/store/market-of-cards-store";
 import {
-  isRed, sumValue, quickTotalEV, exactTotalEV, TABLE_MID,
+  isRed, sumValue, quickTotalEV, exactTotalEV, TABLE_MID, mocMistakes, type MocMistake,
   type Card,
 } from "@/lib/market-of-cards";
 import { cn, formatSigned } from "@/lib/utils";
 import { useRecordGame } from "@/store/practice-store";
+import { GameReview, PriceLine, type Mistake, type ReviewHeadline } from "@/components/game-review";
 import { useHideRulesWhile } from "@/components/how-to-play";
 import {
   ActionPlate,
+  DifficultyPicker,
   FinalBand,
   Note,
   Panel,
@@ -152,6 +155,11 @@ function Intro() {
 
   return (
     <Ticket onStart={() => start(config)}>
+      <DifficultyPicker
+        value={config.difficulty}
+        onChange={(d) => setConfig((c) => ({ ...c, ...MOC_PRESETS[d] }))}
+        hint="Easy: EV hints on, 15s decisions, wide AI spreads, AIs rarely pick you off. Hard: no hints, 8s, tight AI quotes that leak less, AIs pounce on small mistakes."
+      />
       <Segmented
         label="Decision timer"
         options={MOC_OPTIONS.decisionSeconds}
@@ -346,29 +354,117 @@ function TradeLog() {
 
 /* -------------------------------- game over -------------------------- */
 
+function toMistake(m: MocMistake, trueSum: number): Mistake {
+  const t = m.trade;
+  const q = t.quote;
+  const fair = t.yourFair ?? 0;
+  const fmt = (x: number) => `${Math.round(x)}`;
+  const id = `moc-${m.kind}-${t.round}-${t.buyer}-${t.seller}`;
+  const lostText = m.cost > 0 ? `−${Math.round(m.cost)}` : "0 edge";
+  const fillWho = t.buyer === 0 ? t.seller : t.buyer;
+  const ai = `AI ${fillWho}`;
+  const settle = { label: "Settled at", value: trueSum, tone: m.pnl >= 0 ? ("good" as const) : ("bad" as const) };
+
+  if (m.kind === "picked-off") {
+    const youSold = t.seller === 0;
+    return {
+      id,
+      title: `Round ${t.round}: ${ai} ${youSold ? "bought from you at" : "sold to you at"} ${t.price} and was right`,
+      severity: m.severity,
+      costText: lostText,
+      costNote: m.aiKnewMore ? "AI knew more" : "your quote was off",
+      visual: (
+        <PriceLine
+          ariaLabel={`Round ${t.round}: your quote, your fair value and the settlement`}
+          format={fmt}
+          marks={[
+            { label: "Your bid", value: q?.bid ?? t.price, tone: !youSold ? "bad" : "neutral" },
+            { label: "Your fair", value: fair, tone: "gold" },
+            { label: "Your ask", value: q?.ask ?? t.price, tone: youSold ? "bad" : "neutral" },
+            settle,
+          ]}
+        />
+      ),
+      did: `Quoted ${q?.bid}–${q?.ask} with fair value ${fmt(fair)}. You ${youSold ? "sold" : "bought"} at ${t.price}; settlement ${trueSum} left you ${formatSigned(Math.round(m.pnl))}.`,
+      right: m.aiKnewMore
+        ? `Your fair value was on your side, so the AI held better information. When an AI trades against you, treat that as a signal and widen or shift.`
+        : `Centre on fair value (${fmt(fair)}). Your ${youSold ? "ask" : "bid"} of ${t.price} was ${fmt(Math.abs(fair - t.price))} ${youSold ? "below" : "above"} it.`,
+    };
+  }
+
+  const buy = t.buyer === 0;
+  return {
+    id,
+    title: `Round ${t.round}: ${buy ? "bought from" : "sold to"} ${ai} with no edge`,
+    severity: m.severity,
+    costText: lostText,
+    costNote: m.cost > 0 ? "lost at settlement" : "won by luck",
+    visual: (
+      <PriceLine
+        ariaLabel={`Round ${t.round}: their quote, your fair value and the settlement`}
+        format={fmt}
+        marks={[
+          { label: "Their bid", value: q?.bid ?? t.price, tone: !buy ? "bad" : "neutral" },
+          { label: "Your fair", value: fair, tone: "gold" },
+          { label: "Their ask", value: q?.ask ?? t.price, tone: buy ? "bad" : "neutral" },
+          settle,
+        ]}
+      />
+    ),
+    did: `${buy ? "Bought at their ask" : "Sold at their bid"} of ${t.price} with your fair value at ${fmt(fair)} (edge ${fmt(m.edge)}). Result ${formatSigned(Math.round(m.pnl))}.`,
+    right: `Only ${buy ? "buy below" : "sell above"} your fair value. Otherwise pass.`,
+  };
+}
+
 function GameOver() {
   const { trades, trueSum, players, reset } = useMocStore();
   useRecordGame();
   const pnls = playerPnl(trades, trueSum);
   const ranked = players.map((p, i) => ({ p, i, pnl: pnls[i] })).sort((a, b) => b.pnl - a.pnl);
 
+  const found = mocMistakes(trades, trueSum);
+  const list = found.map((m) => toMistake(m, trueSum));
+  const worst = [...found].sort((a, b) => b.severity - a.severity)[0];
+  const total = found.reduce((s, m) => s + m.cost, 0);
+  const pickedN = found.filter((m) => m.kind === "picked-off").length;
+  const headline: ReviewHeadline = worst
+    ? {
+        text: toMistake(worst, trueSum).title,
+        detail: `${found.length} ${found.length === 1 ? "trade" : "trades"} below cost you ${Math.round(total)} points at settlement${pickedN > 0 ? `, ${pickedN} from AIs picking off your quote` : ""}.`,
+      }
+    : {
+        clean: true,
+        text: "Clean game: no losing pick-offs and no trades without an edge.",
+        detail: `Your trades were all on the right side of your own fair value. Final P&L ${formatSigned(Math.round(pnls[0]))}.`,
+      };
+
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <FinalBand
-        title={`Settled at ${trueSum}`}
-        figure={formatSigned(pnls[0])}
-        figureLabel="Your P&L"
-        actions={<ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <Standings rows={ranked.map((r) => ({ name: r.p.name, score: formatSigned(r.pnl), you: r.p.isYou }))} />
-      </FinalBand>
-
-      <Felt pnls={pnls} />
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        <GameLog />
-        <TradeLog />
-      </div>
-    </div>
+    <GameReview
+      code="MOC"
+      headline={headline}
+      mistakes={list}
+      top={
+        <FinalBand
+          title={`Settled at ${trueSum}`}
+          figure={formatSigned(pnls[0])}
+          figureLabel="Your P&L"
+          actions={<ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <Standings rows={ranked.map((r) => ({ name: r.p.name, score: formatSigned(r.pnl), you: r.p.isYou }))} />
+        </FinalBand>
+      }
+      recap={{
+        title: "Table, game log and trades",
+        children: (
+          <div className="space-y-5">
+            <Felt pnls={pnls} />
+            <div className="grid gap-5 lg:grid-cols-2">
+              <GameLog />
+              <TradeLog />
+            </div>
+          </div>
+        ),
+      }}
+    />
   );
 }

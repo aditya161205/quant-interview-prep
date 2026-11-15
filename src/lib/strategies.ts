@@ -479,15 +479,83 @@ export function score(q: Question, a: string | string[] | null): number {
   return q.accept.reduce((s, ok, i) => s + (ok.includes(given[i]) ? 1 : 0), 0) / q.rows.length;
 }
 
-/** A shuffled run of questions: every strategy before any repeats, question types rotating. */
-export function makeQueue(deck: Strategy[], rounds: number, rand: () => number = Math.random): { id: string; type: QType }[] {
+/** A shuffled run of questions: every strategy before any repeats, question types rotating (through `qtypes`). */
+export function makeQueue(deck: Strategy[], rounds: number, rand: () => number = Math.random, qtypes: QType[] = QTYPES): { id: string; type: QType }[] {
   const out: { id: string; type: QType }[] = [];
   let order: Strategy[] = [];
   let types: QType[] = [];
   while (out.length < rounds) {
     if (!order.length) order = shuffle(deck, rand);
-    if (!types.length) types = shuffle(QTYPES, rand);
+    if (!types.length) types = shuffle(qtypes, rand);
     out.push({ id: order.pop()!.id, type: types.pop()! });
   }
   return out;
+}
+
+/* ------------------------------------------------------------ game review */
+
+/** One answered question, as the game logs it. `answer` is what the player gave (null if nothing). */
+export interface PlayedQuestion {
+  q: Question;
+  points: number;
+  answer: string | string[] | null;
+}
+
+export interface StrategyMiss {
+  index: number;
+  q: Question;
+  points: number;
+  answer: string | string[] | null;
+  /** Points lost on this question (0..1). Partly right grids lose only the rows they missed. */
+  lost: number;
+  /** Lost points plus a small bump when the same strategy was missed more than once (a repeat leak ranks higher). */
+  severity: number;
+}
+
+export interface StrategyMissSummary {
+  misses: StrategyMiss[];
+  /** Question types with points lost, worst first. */
+  byType: { type: QType; lost: number; count: number; asked: number }[];
+  /** Strategies missed, most-missed first. */
+  byStrategy: { strategy: Strategy; count: number; lost: number }[];
+  /** Strategy families (Strategy.tag) missed, worst first. */
+  byFamily: { tag: string; lost: number; count: number }[];
+  totalLost: number;
+}
+
+export function strategyMisses(log: PlayedQuestion[]): StrategyMissSummary {
+  const repeats = new Map<string, number>();
+  for (const l of log) if (l.points < 1) repeats.set(l.q.strategy.id, (repeats.get(l.q.strategy.id) ?? 0) + 1);
+  const misses: StrategyMiss[] = [];
+  log.forEach((l, index) => {
+    if (l.points >= 1) return;
+    const lost = 1 - l.points;
+    misses.push({ index, q: l.q, points: l.points, answer: l.answer, lost, severity: lost + ((repeats.get(l.q.strategy.id) ?? 1) > 1 ? 0.1 : 0) });
+  });
+  const byType = QTYPES.map((type) => {
+    const asked = log.filter((l) => l.q.type === type).length;
+    const ms = misses.filter((m) => m.q.type === type);
+    return { type, asked, count: ms.length, lost: ms.reduce((a, m) => a + m.lost, 0) };
+  })
+    .filter((b) => b.lost > 0)
+    .sort((a, b) => b.lost - a.lost);
+  const strat = new Map<string, { strategy: Strategy; count: number; lost: number }>();
+  const fam = new Map<string, { tag: string; lost: number; count: number }>();
+  for (const m of misses) {
+    const s = strat.get(m.q.strategy.id) ?? { strategy: m.q.strategy, count: 0, lost: 0 };
+    s.count++;
+    s.lost += m.lost;
+    strat.set(m.q.strategy.id, s);
+    const f = fam.get(m.q.strategy.tag) ?? { tag: m.q.strategy.tag, lost: 0, count: 0 };
+    f.count++;
+    f.lost += m.lost;
+    fam.set(m.q.strategy.tag, f);
+  }
+  return {
+    misses,
+    byType,
+    byStrategy: [...strat.values()].sort((a, b) => b.lost - a.lost || b.count - a.count),
+    byFamily: [...fam.values()].sort((a, b) => b.lost - a.lost),
+    totalLost: misses.reduce((a, m) => a + m.lost, 0),
+  };
 }

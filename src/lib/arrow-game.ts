@@ -30,6 +30,7 @@ export interface ArrowConfig {
   rounds: number;
   roundSeconds: number;
   noGoChance: number; // fraction of trials whose flankers are X (no-go)
+  flankerArrowChance: number; // of go trials, fraction whose flankers are random arrows (rest are dashes)
 }
 
 export const ARROW_OPTIONS = {
@@ -41,6 +42,14 @@ export const DEFAULT_ARROW_CONFIG: ArrowConfig = {
   rounds: 80,
   roundSeconds: 1.5,
   noGoChance: 0.2,
+  flankerArrowChance: 0.55,
+};
+
+/** Difficulty presets. Medium is the default config. */
+export const ARROW_PRESETS: Record<"easy" | "medium" | "hard", ArrowConfig> = {
+  easy: { rounds: 40, roundSeconds: 2, noGoChance: 0.1, flankerArrowChance: 0.3 },
+  medium: DEFAULT_ARROW_CONFIG,
+  hard: { rounds: 120, roundSeconds: 1.2, noGoChance: 0.3, flankerArrowChance: 0.8 },
 };
 
 const randDir = (): Dir => (Math.random() < 0.5 ? "left" : "right");
@@ -54,7 +63,7 @@ export function makeTrial(cfg: ArrowConfig): Trial {
   let flanker: () => CellKind;
   if (isNoGo) {
     flanker = () => "x";
-  } else if (Math.random() < 0.55) {
+  } else if (Math.random() < cfg.flankerArrowChance) {
     flanker = () => randDir(); // mixed arrows (congruent + incongruent)
   } else {
     flanker = () => "dash"; // neutral distractors
@@ -136,4 +145,56 @@ export function summarize(logs: RoundLog[], roundMs: number): ArrowSummary {
     savedMs,
     score,
   };
+}
+
+export interface ArrowMistakes {
+  noGoPressed: number; // pressed on a no-go round
+  goMissed: number; // no press on a go round (too slow)
+  goWrongWay: number; // pressed the wrong direction on a go round
+}
+
+export function mistakes(logs: RoundLog[]): ArrowMistakes {
+  let noGoPressed = 0;
+  let goMissed = 0;
+  let goWrongWay = 0;
+  for (const l of logs) {
+    if (l.correct) continue;
+    if (l.trial.isNoGo) noGoPressed++;
+    else if (l.response == null) goMissed++;
+    else goWrongWay++;
+  }
+  return { noGoPressed, goMissed, goWrongWay };
+}
+
+/* ------------------------------------------------------------------ review */
+
+/** no-go: pressed on an X round. flanker: pressed the way most flankers pointed instead of the middle arrow. wrong: other wrong direction. missed: no press on a go round. */
+export type ArrowMistakeKind = "no-go" | "flanker" | "wrong" | "missed";
+
+/** One failed trial, kept with its 1-based round number so the review can show the grid as it looked. */
+export interface ArrowMiss {
+  round: number;
+  trial: Trial;
+  response: Response;
+  rtMs: number | null;
+  /** Flankers pointing against the middle arrow. */
+  opposing: number;
+}
+
+export const ARROW_MISTAKE_ORDER: ArrowMistakeKind[] = ["no-go", "flanker", "wrong", "missed"];
+
+/** Wrong rounds grouped by type. Each group is ordered worst first (flanker: most opposing arrows, then chronological). */
+export function arrowMisses(logs: RoundLog[]): Record<ArrowMistakeKind, ArrowMiss[]> {
+  const out: Record<ArrowMistakeKind, ArrowMiss[]> = { "no-go": [], flanker: [], wrong: [], missed: [] };
+  logs.forEach((l, i) => {
+    if (l.correct) return;
+    const opposing = l.trial.grid.filter((c, k) => k !== CENTER_INDEX && (c === "left" || c === "right") && c !== l.trial.center).length;
+    const item: ArrowMiss = { round: i + 1, trial: l.trial, response: l.response, rtMs: l.rtMs, opposing };
+    if (l.trial.isNoGo) out["no-go"].push(item);
+    else if (l.response == null) out.missed.push(item);
+    else if (opposing >= 7) out.flanker.push(item);
+    else out.wrong.push(item);
+  });
+  out.flanker.sort((a, b) => b.opposing - a.opposing || a.round - b.round);
+  return out;
 }

@@ -17,6 +17,31 @@ export const ROUND_OPTIONS = [4, 6, 8] as const;
 export const MAX_UNITS_OPTIONS = [10, 20, 30] as const;
 export const SECONDS_OPTIONS = [20, 30, 45] as const;
 
+import type { Difficulty } from "@/lib/difficulty";
+
+/**
+ * Hidden strength knobs per difficulty (medium = the original behaviour).
+ *  - effProb: chance the ETF is quoted efficiently (no edge).
+ *  - misMin/misMax: size of the mispricing otherwise, as a fraction of NAV.
+ *  - sigmaBase/sigmaRange: how noisy a bot's NAV estimate is (lower = sharper).
+ *  - speedMin/speedRange: seconds a bot takes to act (lower = faster).
+ */
+export interface EtfTuning {
+  effProb: number;
+  misMin: number;
+  misMax: number;
+  sigmaBase: number;
+  sigmaRange: number;
+  speedMin: number;
+  speedRange: number;
+}
+
+export const ETF_TUNING: Record<Difficulty, EtfTuning> = {
+  easy: { effProb: 0.15, misMin: 0.012, misMax: 0.045, sigmaBase: 0.005, sigmaRange: 0.005, speedMin: 3.5, speedRange: 4 },
+  medium: { effProb: 0.3, misMin: 0.005, misMax: 0.035, sigmaBase: 0.003, sigmaRange: 0.004, speedMin: 1.5, speedRange: 5 },
+  hard: { effProb: 0.4, misMin: 0.004, misMax: 0.014, sigmaBase: 0.0015, sigmaRange: 0.003, speedMin: 0.8, speedRange: 3 },
+};
+
 export type EtfAction = "buy" | "sell" | "skip";
 
 export interface Stock {
@@ -110,24 +135,25 @@ function navOf(stocks: Stock[]): number {
   return r2(stocks.reduce((s, x) => s + x.weight * x.price, 0));
 }
 
-function quoteEtf(nav: number): { etfBid: number; etfAsk: number } {
-  const efficient = Math.random() < 0.3;
+function quoteEtf(nav: number, difficulty: Difficulty): { etfBid: number; etfAsk: number } {
+  const t = ETF_TUNING[difficulty];
+  const efficient = Math.random() < t.effProb;
   const misPct = efficient
     ? (Math.random() - 0.5) * 0.001
-    : (Math.random() < 0.5 ? -1 : 1) * (0.005 + Math.random() * 0.03);
+    : (Math.random() < 0.5 ? -1 : 1) * (t.misMin + Math.random() * (t.misMax - t.misMin));
   const mid = nav * (1 + misPct);
   const spread = Math.max(0.1, nav * 0.0008);
   return { etfBid: r2(mid - spread / 2), etfAsk: r2(mid + spread / 2) };
 }
 
-export function dealFirstRound(): EtfRound {
+export function dealFirstRound(difficulty: Difficulty = "medium"): EtfRound {
   const def = BASKETS[Math.floor(Math.random() * BASKETS.length)];
   const stocks: Stock[] = def.stocks.map((s) => ({ ...s, change: 0 }));
   const nav = navOf(stocks);
-  return { basket: def.name, stocks, nav, ...quoteEtf(nav), event: null };
+  return { basket: def.name, stocks, nav, ...quoteEtf(nav, difficulty), event: null };
 }
 
-export function nextEtfRound(prev: EtfRound): EtfRound {
+export function nextEtfRound(prev: EtfRound, difficulty: Difficulty = "medium"): EtfRound {
   const event = Math.random() < 0.3 ? EVENTS[Math.floor(Math.random() * EVENTS.length)] : null;
   const drift = event ? (Math.random() < 0.5 ? -1 : 1) * (0.02 + Math.random() * 0.04) : 0;
   const stocks: Stock[] = prev.stocks.map((s) => {
@@ -136,11 +162,11 @@ export function nextEtfRound(prev: EtfRound): EtfRound {
     return { ...s, price, change: r2(price - s.price) };
   });
   const nav = navOf(stocks);
-  return { basket: prev.basket, stocks, nav, ...quoteEtf(nav), event };
+  return { basket: prev.basket, stocks, nav, ...quoteEtf(nav, difficulty), event };
 }
 
 /** The best decision for a round, used to grade "correct trades". */
-export function optimalAction(round: EtfRound): EtfAction {
+export function optimalAction(round: Pick<EtfRound, "nav" | "etfBid" | "etfAsk">): EtfAction {
   if (round.nav > round.etfAsk) return "buy";
   if (round.nav < round.etfBid) return "sell";
   return "skip";
@@ -167,8 +193,9 @@ export interface BotPlan {
 }
 
 /** An AI trader's intended action for a round (computed at round start). */
-export function makeBotPlan(name: string, round: EtfRound, maxUnits: number): BotPlan {
-  const sigma = 0.003 + Math.random() * 0.004;
+export function makeBotPlan(name: string, round: EtfRound, maxUnits: number, difficulty: Difficulty = "medium"): BotPlan {
+  const t = ETF_TUNING[difficulty];
+  const sigma = t.sigmaBase + Math.random() * t.sigmaRange;
   const navEst = round.nav * (1 + gauss() * sigma);
   const mid = (round.etfBid + round.etfAsk) / 2;
   const edge = navEst - mid;
@@ -184,5 +211,78 @@ export function makeBotPlan(name: string, round: EtfRound, maxUnits: number): Bo
     action = "sell";
     units = sizeOf(edge);
   }
-  return { name, action, units, speed: r2(1.5 + Math.random() * 5) };
+  return { name, action, units, speed: r2(t.speedMin + Math.random() * t.speedRange) };
+}
+
+/* ------------------------------------------------------------------ review */
+
+export type EtfMistakeKind = "wrong-side" | "no-edge" | "thin-edge" | "missed" | "slow";
+
+/** One round the player got wrong, for the end-of-game review. Review-only: scoring and the in-game "Correct" badge are untouched. */
+export interface EtfMistake {
+  kind: EtfMistakeKind;
+  round: number;
+  nav: number;
+  etfBid: number;
+  etfAsk: number;
+  action: EtfAction;
+  units: number;
+  /** Units the "right move" is priced at: your own size, or your average size when you skipped. */
+  refUnits: number;
+  best: EtfAction;
+  pnl: number;
+  /** What the best action would have made at refUnits (after the fee, before any bonus). */
+  bestPnl: number;
+  /** Dollars: best minus actual. For "slow", the missed first-trader bonus. */
+  cost: number;
+  timedOut: boolean;
+  firstName: string | null;
+}
+
+export interface EtfRecordLike {
+  round: number;
+  nav: number;
+  etfBid: number;
+  etfAsk: number;
+  action: EtfAction;
+  units: number;
+  pnl: number;
+  first: boolean;
+  firstName: string | null;
+  speed: number;
+}
+
+const edgeOf = (action: EtfAction, r: { nav: number; etfBid: number; etfAsk: number }) =>
+  action === "buy" ? r.nav - r.etfAsk : action === "sell" ? r.etfBid - r.nav : 0;
+
+/**
+ * Grades each round from the player's side. "Correct" in the game means the right side of the quote, but a trade
+ * whose edge times size is under the fee still loses, so it is a mistake here ("thin-edge").
+ * Cost is best-action P&L minus your P&L at the same size (skips use your average traded size).
+ */
+export function etfMistakes(history: EtfRecordLike[], maxUnits: number, seconds: number): EtfMistake[] {
+  const traded = history.filter((h) => h.action !== "skip");
+  const avg = traded.length ? Math.max(1, Math.round(traded.reduce((a, h) => a + h.units, 0) / traded.length)) : Math.max(1, Math.round(maxUnits / 2));
+  const out: EtfMistake[] = [];
+  for (const h of history) {
+    const best = optimalAction(h);
+    const refUnits = h.action === "skip" ? avg : h.units;
+    const bestEdge = Math.max(edgeOf("buy", h), edgeOf("sell", h), 0);
+    const bestPnl = best === "skip" ? 0 : r2(Math.max(0, bestEdge * refUnits - TX_COST));
+    const base = { round: h.round, nav: h.nav, etfBid: h.etfBid, etfAsk: h.etfAsk, action: h.action, units: h.units, refUnits, best, pnl: h.pnl, bestPnl, timedOut: h.action === "skip" && h.speed >= seconds, firstName: h.firstName };
+    if (h.action === "skip") {
+      if (bestPnl > 0) out.push({ ...base, kind: "missed", cost: bestPnl });
+      continue;
+    }
+    const edge = edgeOf(h.action, h);
+    if (edge < 0) {
+      out.push({ ...base, kind: best === "skip" ? "no-edge" : "wrong-side", cost: r2(bestPnl - h.pnl) });
+    } else if (edge * h.units < TX_COST) {
+      out.push({ ...base, kind: "thin-edge", cost: r2(Math.max(0, bestPnl - h.pnl)) });
+    } else if (!h.first && h.firstName && h.pnl > 0) {
+      const bonus = r2(h.pnl * FIRST_BONUS);
+      if (bonus >= 1) out.push({ ...base, kind: "slow", cost: bonus });
+    }
+  }
+  return out;
 }

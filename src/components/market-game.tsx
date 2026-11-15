@@ -15,13 +15,17 @@ import {
   MAX_SPREAD,
   DEFAULT_CONFIG,
   CONFIG_OPTIONS,
+  PRESETS,
   canAfford,
+  ctgMistakes,
+  type CtgMistake,
   type GameConfig,
   type BotTrade,
 } from "@/lib/market-game";
 import { cn, formatSigned } from "@/lib/utils";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
+import { GameReview, PriceLine, type Mistake, type ReviewHeadline } from "@/components/game-review";
 import { PlayingCard } from "@/components/playing-card";
 import {
   ActionPlate,
@@ -34,6 +38,7 @@ import {
   Scoreboard,
   Segmented,
   Standings,
+  DifficultyPicker,
   Stat,
   Ticket,
   Timer,
@@ -94,6 +99,11 @@ function Intro() {
 
   return (
     <Ticket onStart={() => start(config)}>
+      <DifficultyPicker
+        value={config.difficulty}
+        onChange={(d) => setConfig(PRESETS[d])}
+        hint="Easy: 2 cards, long timers, bots often misquote. Hard: 5 cards, short timers, sharp bots and bigger informed flow against you."
+      />
       <Segmented label="Cards per round" options={CONFIG_OPTIONS.numCards} value={config.numCards} onChange={(v) => set("numCards", v)} />
       <Segmented label="Rounds" options={CONFIG_OPTIONS.totalRounds} value={config.totalRounds} onChange={(v) => set("totalRounds", v)} />
       <Segmented label="Quote timer" options={CONFIG_OPTIONS.makeSeconds} value={config.makeSeconds} onChange={(v) => set("makeSeconds", v)} suffix="s" />
@@ -441,29 +451,139 @@ function GameOver() {
   useRecordGame();
   const ranked = [...players].sort((a, b) => b.score - a.score);
   const place = ranked.findIndex((p) => p.isYou) + 1;
+  const found = ctgMistakes(history, WRONG_PNL_PENALTY);
+  const list = found.map(toMistake);
+  const worst = [...found].sort((a, b) => b.severity - a.severity)[0];
+  const totalCost = found.reduce((a, m) => a + m.cost, 0);
+  const headline: ReviewHeadline = worst
+    ? {
+        text: toMistake(worst).title,
+        detail: `${found.length} ${found.length === 1 ? "mistake" : "mistakes"} below, costing about ${totalCost} points in total.`,
+      }
+    : {
+        clean: true,
+        text: "Clean game: every trade had an edge and every P/L was right.",
+        detail: "No trade at or through fair value, no wrong P/L answers, and no maker round where you were picked off at a loss.",
+      };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <FinalBand
-        title="Final standings"
-        figure={`#${place}`}
-        figureLabel={`of ${ranked.length}`}
-        actions={
-          <ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />
-        }
-      >
-        <Standings rows={ranked.map((p) => ({ name: p.name, score: p.score, you: p.isYou }))} />
-      </FinalBand>
-
-      <Panel title="Round by round" meta={<span className="text-xs text-muted">Cards with a jacket rim were face-down when you decided.</span>}>
-        <ol className="divide-y divide-border">
-          {history.map((r) => (
-            <RecapRow key={r.round} record={r} />
-          ))}
-        </ol>
-      </Panel>
-    </div>
+    <GameReview
+      code="CTG"
+      headline={headline}
+      mistakes={list}
+      top={
+        <FinalBand
+          title="Final standings"
+          figure={`#${place}`}
+          figureLabel={`of ${ranked.length}`}
+          actions={
+            <ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />
+          }
+        >
+          <Standings rows={ranked.map((p) => ({ name: p.name, score: p.score, you: p.isYou }))} />
+        </FinalBand>
+      }
+      recap={{
+        title: "Round by round",
+        children: (
+          <>
+            <p className="mb-2 text-sm text-muted">Cards with a jacket rim were face-down when you decided.</p>
+            <ol className="divide-y divide-border">
+              {history.map((r) => (
+                <RecapRow key={r.round} record={r} />
+              ))}
+            </ol>
+          </>
+        ),
+      }}
+    />
   );
+}
+
+const pts = (n: number) => `${n === 1 ? "1 pt" : `${n} pts`}`;
+
+function toMistake(m: CtgMistake): Mistake {
+  const r = m.round;
+  const q = r.quote;
+  const fmt = (x: number) => (Number.isInteger(x) ? `${x}` : x.toFixed(1));
+  const id = `ctg-${m.kind}-${r.round}`;
+  if (!q) return { id, title: `Round ${r.round}`, severity: 0, visual: null };
+
+  if (m.kind === "no-edge") {
+    const buy = r.action === "buy";
+    const qty = r.qty ?? 1;
+    const price = buy ? q.ask : q.bid;
+    const lost = m.cost > 0;
+    return {
+      id,
+      title: `Round ${r.round}: ${buy ? "bought" : "sold"} ${buy ? "at or above" : "at or below"} fair value`,
+      severity: m.severity,
+      costText: lost ? `−${pts(m.cost)}` : "0 edge",
+      costNote: lost ? "lost" : "won by luck",
+      visual: (
+        <PriceLine
+          ariaLabel={`Round ${r.round} prices`}
+          format={fmt}
+          marks={[
+            { label: "Bid", value: q.bid, tone: !buy ? "bad" : "neutral" },
+            { label: "Fair value", value: r.ev, tone: "gold" },
+            { label: "Ask", value: q.ask, tone: buy ? "bad" : "neutral" },
+            { label: "True sum", value: r.trueSum, tone: r.actualPnl >= 0 ? "good" : "bad", valueText: `${r.trueSum}` },
+          ]}
+        />
+      ),
+      didLabel: "You did",
+      did: `${buy ? "Bought" : "Sold"} ${qty} @ ${price} with fair value ${fmt(r.ev)}: edge ${fmt(m.edge ?? 0)} per unit. Result ${formatSigned(r.actualPnl)}.`,
+      right: `Only ${buy ? "buy below" : "sell above"} fair value. With no edge, skipping costs nothing.`,
+    };
+  }
+
+  if (m.kind === "picked-off") {
+    return {
+      id,
+      title: m.fairInside ? `Round ${r.round}: the hidden cards swung against your quote` : `Round ${r.round}: your quote was off fair value`,
+      severity: m.severity,
+      costText: `−${pts(m.cost)}`,
+      costNote: "lost to informed flow",
+      visual: (
+        <PriceLine
+          ariaLabel={`Round ${r.round} quote against the true sum`}
+          format={fmt}
+          marks={[
+            { label: "Your bid", value: q.bid },
+            { label: "Fair value", value: r.ev, tone: "gold" },
+            { label: "Your ask", value: q.ask },
+            { label: "True sum", value: r.trueSum, tone: "bad", from: r.trueSum > q.ask ? q.ask : q.bid },
+          ]}
+        />
+      ),
+      did: `Quoted ${q.bid}–${q.ask}. The sum came in at ${r.trueSum}, ${r.trueSum > q.ask ? "above your ask, so bots bought from you cheap" : "below your bid, so bots sold to you dear"}.`,
+      right: m.fairInside
+        ? `Fair value ${fmt(r.ev)} was inside your quote, so this was partly bad luck. More hidden cards means a wider spread.`
+        : `Centre the quote on fair value (${fmt(r.ev)}), not ${fmt((q.bid + q.ask) / 2)}.`,
+    };
+  }
+
+  const guess = r.guessedPnl ?? 0;
+  return {
+    id,
+    title: `Round ${r.round}: wrong P/L answer`,
+    severity: m.severity,
+    costText: `−${pts(m.cost)}`,
+    costNote: "flat penalty",
+    visual: (
+      <PriceLine
+        ariaLabel={`Round ${r.round} your P/L guess against the correct P/L`}
+        format={(x) => formatSigned(x)}
+        marks={[
+          { label: "Your guess", value: guess, tone: "bad" },
+          { label: "Correct P/L", value: r.actualPnl, tone: "good", from: guess },
+        ]}
+      />
+    ),
+    did: `Answered ${formatSigned(guess)}${r.guessedSettlement != null ? ` (settlement ${r.guessedSettlement})` : ""}. True sum was ${r.trueSum}.`,
+    right: `${r.action === "buy" ? `${r.trueSum} − ${q.ask}` : `${q.bid} − ${r.trueSum}`}${(r.qty ?? 1) > 1 ? ` × ${r.qty}` : ""} = ${formatSigned(r.actualPnl)}.`,
+  };
 }
 
 function CardChip({ card }: { card: CardSnapshot }) {

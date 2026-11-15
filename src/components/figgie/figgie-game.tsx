@@ -4,7 +4,8 @@ import * as React from "react";
 import { ArrowRight, RotateCcw, X } from "lucide-react";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
-import { ActionPlate, FinalBand, Panel, Scoreboard, Segmented, Standings, Stat, Ticket, TimerBar, ToggleRow } from "@/components/pit/game-kit";
+import { GameReview, PriceLine, type Mistake, type ReviewHeadline } from "@/components/game-review";
+import { ActionPlate, DifficultyPicker, FinalBand, Panel, Scoreboard, Segmented, Standings, Stat, Ticket, TimerBar, ToggleRow, type Difficulty } from "@/components/pit/game-kit";
 import {
   SUITS,
   SUIT_RED,
@@ -20,23 +21,38 @@ import {
   offer,
   sell,
   settle,
+  recordRound,
+  figgieMistakes,
+  GOAL_CARD_VALUE,
+  goalOf,
+  type FiggieMiss,
+  type RoundRecord,
   type Figgie,
   type FPlayer,
   type Suit,
 } from "@/lib/figgie/engine";
-import { botTick, fairValues, randomFiggiePersona, type FiggiePersona } from "@/lib/figgie/bot";
+import { BOT_PACE, botTick, fairValues, randomFiggiePersona, type FiggiePersona } from "@/lib/figgie/bot";
 import { cn } from "@/lib/utils";
 
 const BOT_NAMES = ["Clara", "Kaito", "Lena", "Omar", "Zane", "Ivy", "Rafa", "Theo", "Viktor", "Ayla", "Jules", "Kofi", "Hugo", "Nora", "Felix", "Marco"];
 
-type Settings = { opponents: number; minutes: number; rounds: number; hints: boolean; learning: boolean };
-const DEFAULT_SETTINGS: Settings = { opponents: 3, minutes: 4, rounds: 3, hints: false, learning: false };
+// `skill` is the difficulty preset: it also sets how sharp and how fast the bots are (hidden knobs).
+type Settings = { opponents: number; minutes: number; rounds: number; hints: boolean; learning: boolean; skill: Difficulty };
+const DEFAULT_SETTINGS: Settings = { opponents: 3, minutes: 4, rounds: 3, hints: false, learning: false, skill: "medium" };
+const PRESETS: Record<Difficulty, Settings> = {
+  easy: { opponents: 3, minutes: 4, rounds: 3, hints: true, learning: true, skill: "easy" },
+  medium: DEFAULT_SETTINGS,
+  hard: { opponents: 4, minutes: 4, rounds: 3, hints: false, learning: false, skill: "hard" },
+};
+
 
 type Session = {
   settings: Settings;
   personas: FiggiePersona[];
   g: Figgie;
   endsAt: number;
+  /** Earlier settled rounds, for the end-of-game debrief. */
+  log: RoundRecord[];
 };
 
 function start(settings: Settings, players?: FPlayer[], round = 1): Session {
@@ -44,10 +60,16 @@ function start(settings: Settings, players?: FPlayer[], round = 1): Session {
   const table = players ?? newTable(names);
   return {
     settings,
-    personas: table.map(() => randomFiggiePersona()),
+    personas: table.map(() => randomFiggiePersona(Math.random, settings.skill)),
     g: dealRound(table, round),
     endsAt: Date.now() + settings.minutes * 60_000,
+    log: [],
   };
+}
+
+function noteOf(g: Figgie): RoundRecord[] {
+  const r = recordRound(g);
+  return r ? [r] : [];
 }
 
 export function FiggieGame() {
@@ -60,6 +82,11 @@ export function FiggieGame() {
   if (!session) {
     return (
       <Ticket onStart={() => setSession(start(settings))} startLabel="Deal the cards">
+        <DifficultyPicker
+          value={settings.skill}
+          onChange={(d) => setSettings(PRESETS[d])}
+          hint="Easy: slower, softer bots with learning mode and fair-value hints on. Hard: 4 sharper, faster bots and no hints."
+        />
         <Segmented label="Opponents" options={[3, 4]} value={settings.opponents} onChange={(v) => setSettings({ ...settings, opponents: v })} />
         <Segmented label="Round length" options={[2, 3, 4, 5]} value={settings.minutes} onChange={(v) => setSettings({ ...settings, minutes: v })} suffix=" min" />
         <Segmented label="Rounds" options={[1, 3, 5]} value={settings.rounds} onChange={(v) => setSettings({ ...settings, rounds: v })} />
@@ -80,7 +107,7 @@ export function FiggieGame() {
         setSession((s) => {
           if (!s) return s;
           const next = start(s.settings, s.g.players, s.g.round + 1);
-          return { ...next, personas: s.personas };
+          return { ...next, personas: s.personas, log: [...s.log, ...noteOf(s.g)] };
         })
       }
       onFinish={() => setOver(true)}
@@ -123,7 +150,7 @@ function Table({
           if ((nextAt.current[seat] ?? 0) > now) continue;
           next = botTick(next, seat, s.personas[seat], urgency);
           // Learning mode: bots think about three times longer, so you can follow the flow.
-          nextAt.current[seat] = now + (700 + Math.random() * 1600) * (s.settings.learning ? 3 : 1);
+          nextAt.current[seat] = now + (700 + Math.random() * 1600) * (s.settings.learning ? 3 : 1) * BOT_PACE[s.settings.skill];
         }
         return next === s.g ? s : { ...s, g: next };
       });
@@ -159,7 +186,7 @@ function Table({
           { label: "Time", value: g.phase === "trading" ? `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}` : "Done" },
           { label: "Your cash", value: `$${me.cash}`, tone: "hot" },
           { label: "Your cards", value: handSize(me.hand) },
-          { label: "Pot", value: `$${g.pot || 200}` },
+          { label: "Pot", value: `$${g.pot}` },
         ]}
       />
 
@@ -491,29 +518,140 @@ function Reveal({ g, onNext, isLast }: { g: Figgie; onNext: () => void; isLast: 
 
 /* ---------------------------------------------------------------- game over */
 
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** Your four suits for one round: what you were dealt, what you ended with, flagged goal and 12-card suit. */
+function SuitCounts({ r, highlight }: { r: RoundRecord; highlight?: Suit }) {
+  const c = counts({ twelve: r.twelve, eight: r.eight });
+  return (
+    <ul aria-label={`Round ${r.round} suit counts`} className="space-y-2">
+      {SUITS.map((s) => {
+        const delta = r.end[s] - r.dealt[s];
+        const isGoal = s === r.goal;
+        return (
+          <li key={s} className={cn("grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[8px] px-2 py-1.5", isGoal && "bg-gold/25", highlight === s && !isGoal && "bg-negative/12")}>
+            <SuitPlate suit={s} className="h-10 w-10 text-xl" />
+            <span className="min-w-0 text-sm leading-tight">
+              <span className="block font-bold">
+                {isGoal ? "Goal suit" : s === r.twelve ? "12-card suit" : "Not the goal"}
+                <span className="font-normal text-muted"> · deck has {c[s]}</span>
+              </span>
+              <span className="block text-muted">
+                dealt {r.dealt[s]}, ended {r.end[s]}
+                {delta !== 0 && ` (${delta > 0 ? "+" : "−"}${Math.abs(delta)} by trading)`}
+              </span>
+            </span>
+            <span className="font-xx text-2xl font-black tabular-nums">{r.end[s]}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function missMistake(m: FiggieMiss): Mistake {
+  const r = m.record;
+  const base = { id: `fig-${m.kind}-${r.round}`, severity: m.cost, costText: `−$${m.cost}`, costNote: `round ${r.round}` };
+  const goalSym = SUIT_SYMBOL[r.goal];
+  if (m.kind === "misread-goal") {
+    const sym = SUIT_SYMBOL[m.suit!];
+    return {
+      ...base,
+      title: `Round ${r.round}: you stocked up on ${sym} but ${goalSym} was the goal`,
+      costNote: "paid for cards worth $0",
+      visual: <SuitCounts r={r} highlight={m.suit} />,
+      didLabel: "You held",
+      rightLabel: "The tell",
+      did: `${plural(m.keptNonGoal!, "bought card")} that pay nothing, against ${m.keptGoal} bought goal ${m.keptGoal === 1 ? "card" : "cards"}.`,
+      right: `${SUIT_SYMBOL[r.twelve]} is the 12-card suit and the goal is the other suit of the same colour, ${goalSym}. Buy ${goalSym}, not ${sym}.`,
+    };
+  }
+  const buying = m.kind === "overpaid-goal";
+  const shown = m.trades.slice(0, 4);
+  return {
+    ...base,
+    title: buying ? `Round ${r.round}: overpaid for ${goalSym} goal cards` : `Round ${r.round}: sold ${goalSym} goal cards below $${GOAL_CARD_VALUE}`,
+    costNote: buying ? "overpaid" : "given away",
+    visual: (
+      <PriceLine
+        ariaLabel={`${buying ? "Prices you paid" : "Prices you sold at"} against the $${GOAL_CARD_VALUE} value`}
+        marks={[
+          { label: "Card pays", value: GOAL_CARD_VALUE, tone: "gold" },
+          ...shown.map((t, i) => ({ label: `${buying ? "Paid" : "Sold"} ${i + 1}`, value: t.price, tone: "bad" as const, from: GOAL_CARD_VALUE })),
+        ]}
+      />
+    ),
+    did: buying
+      ? `Paid ${m.trades.map((t) => `$${t.price}`).join(", ")} for ${m.trades.length === 1 ? "a card" : "cards"} that pay $${GOAL_CARD_VALUE}.`
+      : `Sold ${m.trades.length === 1 ? "a card" : "cards"} for ${m.trades.map((t) => `$${t.price}`).join(", ")}.`,
+    right: buying
+      ? `Never pay more than $${GOAL_CARD_VALUE} for a goal card. The only reason to go near it is the bonus pot.`
+      : `A goal card is worth $${GOAL_CARD_VALUE} at the end, so sell for $${GOAL_CARD_VALUE} or more.`,
+  };
+}
+
 function GameOver({ session, onAgain }: { session: Session; onAgain: () => void }) {
   useRecordGame();
   const { g, personas } = session;
   const ranked = [...g.players].sort((a, b) => b.cash - a.cash);
   const place = ranked.findIndex((p) => p.human) + 1;
   const profit = g.players[0].cash - STARTING_CASH;
+  const rounds: RoundRecord[] = [...session.log, ...noteOf(g)];
+  const misses = figgieMistakes(rounds);
+  const mistakeList = misses.map(missMistake);
+  const mostIn = rounds.filter((r) => r.goalCounts[0] === Math.max(...r.goalCounts) && r.goalCounts[0] > 0).length;
+  const worst = [...misses].sort((a, b) => b.cost - a.cost)[0];
+  const total = misses.reduce((a, m) => a + m.cost, 0);
+  const worstTitle = worst
+    ? worst.kind === "misread-goal"
+      ? `You bought ${SUIT_SYMBOL[worst.suit!]} in round ${worst.record.round} when the goal suit was ${SUIT_SYMBOL[worst.record.goal]}`
+      : worst.kind === "overpaid-goal"
+        ? `You overpaid for goal cards in round ${worst.record.round}`
+        : `You sold goal cards below $${GOAL_CARD_VALUE} in round ${worst.record.round}`
+    : "";
+  const headline: ReviewHeadline = worst
+    ? { text: worstTitle, detail: `That cost $${worst.cost}. Your ${plural(misses.length, "mistake")} cost $${total} against the cards' real value.` }
+    : { clean: true, text: "Clean play: no goal-suit misreads and no bad prices.", detail: `You held the most goal-suit cards in ${mostIn} of ${plural(rounds.length, "round")}.` };
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <FinalBand
-        title={place === 1 ? "You won the table" : `You finished #${place}`}
-        figure={`${profit >= 0 ? "+" : "-"}$${Math.abs(profit)}`}
-        figureLabel={`over ${g.round} round${g.round === 1 ? "" : "s"}`}
-        actions={<ActionPlate tone="jacket" onClick={onAgain} label="New table" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <Standings rows={ranked.map((p) => ({ name: p.human ? "You" : p.name, score: `$${p.cash}`, you: p.human }))} />
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {g.players
-            .filter((p) => !p.human)
-            .map((p) => (
-              <Stat key={p.id} label={p.name} value={personas[p.id].style} />
+    <GameReview
+      code="FIG"
+      headline={headline}
+      mistakes={mistakeList}
+      top={
+        <FinalBand
+          title={place === 1 ? "You won the table" : `You finished #${place}`}
+          figure={`${profit >= 0 ? "+" : "-"}$${Math.abs(profit)}`}
+          figureLabel={`over ${g.round} round${g.round === 1 ? "" : "s"}`}
+          actions={<ActionPlate tone="jacket" onClick={onAgain} label="New table" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <Standings rows={ranked.map((p) => ({ name: p.human ? "You" : p.name, score: `$${p.cash}`, you: p.human }))} />
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {g.players
+              .filter((p) => !p.human)
+              .map((p) => (
+                <Stat key={p.id} label={p.name} value={personas[p.id].style} />
+              ))}
+          </div>
+        </FinalBand>
+      }
+      recap={{
+        title: "Round by round",
+        children: (
+          <ul className="space-y-3">
+            {rounds.map((r) => (
+              <li key={r.round} className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[8px] bg-surface-2 px-4 py-3 text-sm">
+                <span className="font-x font-black uppercase">Round {r.round}</span>
+                <span>
+                  Goal {SUIT_SYMBOL[goalOf({ twelve: r.twelve, eight: r.eight })]}: you held {r.goalCounts[0]}, the leader {Math.max(...r.goalCounts)}
+                </span>
+                <span className={cn("ml-auto font-x text-base font-black tabular-nums", r.net >= 0 ? "text-positive" : "text-negative")}>
+                  {r.net >= 0 ? "+" : "−"}${Math.abs(r.net)}
+                </span>
+              </li>
             ))}
-        </div>
-      </FinalBand>
-    </div>
+          </ul>
+        ),
+      }}
+    />
   );
 }

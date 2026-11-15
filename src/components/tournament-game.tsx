@@ -10,10 +10,16 @@ import {
   actualDirection,
   explainEvent,
   explainReveal,
+  ESTIMATE_TOLERANCE,
+  tournamentMistakes,
   TEAMS,
   TOURNAMENT_OPTIONS,
   DEFAULT_TOURNAMENT_CONFIG,
+  TOURNAMENT_PRESETS,
   type TournamentConfig,
+  type TournamentMiss,
+  type TournamentMistakeKind,
+  type EventDef,
   type GameData,
   type Matrix,
   type Round,
@@ -24,9 +30,11 @@ import {
 import { cn, formatSigned } from "@/lib/utils";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
+import { GameReview, PriceLine, type Mistake, type ReviewHeadline } from "@/components/game-review";
 import { Countdown as StartCountdown } from "@/components/countdown";
 import {
   ActionPlate,
+  DifficultyPicker,
   FinalBand,
   Note,
   Panel,
@@ -37,6 +45,7 @@ import {
   Stat,
   Ticket,
   TimerBar,
+  type Difficulty,
 } from "@/components/pit/game-kit";
 
 type Phase = "intro" | "countdown" | "playing" | "over";
@@ -127,10 +136,20 @@ export function TournamentGame() {
 
 function Intro({ saved, onStart }: { saved: TournamentConfig; onStart: (c: TournamentConfig) => void }) {
   const [config, setConfig] = React.useState<TournamentConfig>(saved);
+  const [difficulty, setDifficulty] = React.useState<Difficulty>("medium");
   const set = <K extends keyof TournamentConfig>(k: K, v: TournamentConfig[K]) => setConfig((c) => ({ ...c, [k]: v }));
+  const pick = (d: Difficulty) => {
+    setDifficulty(d);
+    setConfig(TOURNAMENT_PRESETS[d]);
+  };
 
   return (
     <Ticket onStart={() => onStart(config)} countdown={false}>
+      <DifficultyPicker
+        value={difficulty}
+        onChange={pick}
+        hint="Sets the clock, the number of rounds, and how obvious the mispriced quotes are: easy has big edges, hard has quotes close to fair."
+      />
       <Segmented label="Pricing rounds" options={TOURNAMENT_OPTIONS.tradeRounds} value={config.tradeRounds} onChange={(v) => set("tradeRounds", v)} />
       <Segmented label="News rounds" options={TOURNAMENT_OPTIONS.infoRounds} value={config.infoRounds} onChange={(v) => set("infoRounds", v)} />
       <Segmented label="Seconds to decide" options={TOURNAMENT_OPTIONS.decisionSeconds} value={config.decisionSeconds} onChange={(v) => set("decisionSeconds", v)} suffix="s" />
@@ -395,38 +414,175 @@ function decisionTone(d: TradeDecision | InfoDecision): string {
 
 /* --------------------------------- game over ------------------------- */
 
+const KIND_ORDER: TournamentMistakeKind[] = ["wrong-side", "missed-edge", "news", "estimate"];
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+const fmtNum = (x: number) => String(Math.round(x));
+
+function Working({ ev, matrix }: { ev: EventDef; matrix: Matrix }) {
+  const bullets = explainEvent(ev, matrix);
+  if (!bullets.length) return null;
+  return (
+    <div className="rounded-[8px] bg-surface-2 px-4 py-3">
+      <p className="font-x text-sm font-extrabold uppercase tracking-[0.06em] text-muted">The working</p>
+      <ul className="mt-1 space-y-1.5 text-sm leading-relaxed">
+        {bullets.map((b, i) => (
+          <li key={i} className="flex gap-2">
+            <span aria-hidden className="mt-2 h-1.5 w-1.5 shrink-0 rounded-[1px] bg-jacket" />
+            <span>{b}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function missMistake(m: TournamentMiss, matrix: Matrix): Mistake {
+  const o = m.outcome;
+  const base = { id: `trn-${m.kind}-${m.round}`, severity: m.cost, costText: `−${m.cost} pts`, costNote: `round ${m.round}` };
+  const q = o.quote;
+
+  if (m.kind === "wrong-side" || m.kind === "missed-edge") {
+    const right = m.right as TradeDecision;
+    const rightText =
+      right === "buy"
+        ? `Buy at ${q!.ask}. Fair ${o.trueValue} is above the ask.`
+        : right === "sell"
+          ? `Sell at ${q!.bid}. Fair ${o.trueValue} is below the bid.`
+          : `Pass. Fair ${o.trueValue} is inside the ${q!.bid}–${q!.ask} market, so there is no edge.`;
+    const didText =
+      o.decision === "pass" ? "Passed and left the edge on the table." : `${decisionLabel(o.decision)} at ${o.decision === "buy" ? q!.ask : q!.bid}${right === "pass" ? ", inside the market." : ", the wrong side."}`;
+    return {
+      ...base,
+      title: m.kind === "missed-edge" ? `Passed on a real edge: ${o.eventLabel}` : right === "pass" ? `Traded with no edge: ${o.eventLabel}` : `Traded the wrong side: ${o.eventLabel}`,
+      visual: (
+        <div className="space-y-3">
+          <PriceLine
+            ariaLabel={`Market ${q!.bid} to ${q!.ask}, fair value ${o.trueValue}`}
+            format={fmtNum}
+            marks={[
+              { label: "Bid", value: q!.bid },
+              { label: "Ask", value: q!.ask },
+              { label: "Fair value", value: o.trueValue, tone: "gold" },
+            ]}
+          />
+          <Working ev={o.event} matrix={matrix} />
+        </div>
+      ),
+      did: didText,
+      right: rightText,
+    };
+  }
+
+  if (m.kind === "news") {
+    const right = m.right as InfoDecision;
+    return {
+      ...base,
+      title: `Called the news the wrong way: ${o.eventLabel}`,
+      visual: (
+        <div className="space-y-3">
+          <PriceLine
+            ariaLabel={`Fair value moved from ${o.priorValue} to ${o.trueValue}`}
+            format={fmtNum}
+            marks={[
+              { label: "Before", value: o.priorValue!, tone: "neutral" },
+              { label: "After", value: o.trueValue, tone: "gold", from: o.priorValue },
+            ]}
+          />
+          {o.reveal && o.priorValue != null && <p className="text-sm leading-relaxed text-muted">{explainReveal(o.event, o.reveal, o.priorValue, o.trueValue)}</p>}
+        </div>
+      ),
+      did: `You said ${decisionLabel(o.decision)}.`,
+      right: `${decisionLabel(right)}: fair value went ${o.priorValue} to ${o.trueValue}.`,
+      didLabel: "You called",
+      rightLabel: "It moved",
+    };
+  }
+
+  const err = Math.abs(o.estimate - o.trueValue);
+  return {
+    ...base,
+    title: `Estimate ${err} points off: ${o.eventLabel}`,
+    visual: (
+      <div className="space-y-3">
+        <PriceLine
+          ariaLabel={`Your estimate ${o.estimate}, true fair value ${o.trueValue}`}
+          format={fmtNum}
+          marks={[
+            { label: "Your estimate", value: o.estimate, tone: "bad", from: o.trueValue },
+            { label: "Fair value", value: o.trueValue, tone: "gold" },
+          ]}
+        />
+        <Working ev={o.event} matrix={matrix} />
+      </div>
+    ),
+    did: `Said ${o.estimate}, ${err} points from fair. Full credit needs within ${ESTIMATE_TOLERANCE}.`,
+    right: `Fair value was ${o.trueValue}. Work the matrix products before locking in.`,
+  };
+}
+
 function GameOver({ history, score, matrix, onAgain }: { history: RoundOutcome[]; score: number; matrix: Matrix; onAgain: () => void }) {
   useRecordGame();
   const decisions = history.filter((h) => h.decisionCorrect).length;
   const estimates = history.filter((h) => h.estimatePts > 0).length;
   const avgErr = history.length ? Math.round(history.reduce((s, h) => s + Math.abs(h.estimate - h.trueValue), 0) / history.length) : 0;
 
-  return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <FinalBand
-        title="Final score"
-        figure={score}
-        figureLabel={`${history.length} rounds`}
-        actions={<ActionPlate tone="jacket" onClick={onAgain} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <div className="grid grid-cols-3 gap-2">
-          <Stat label="Right calls" value={`${decisions}/${history.length}`} />
-          <Stat label="Good estimates" value={`${estimates}/${history.length}`} />
-          <Stat label="Avg error" value={`${avgErr}`} />
-        </div>
-      </FinalBand>
+  const misses = tournamentMistakes(history);
+  const mistakeList = misses.map((m) => missMistake(m, matrix));
+  const byKind = KIND_ORDER.map((k) => {
+    const items = misses.filter((m) => m.kind === k);
+    return { k, n: items.length, cost: items.reduce((s, m) => s + m.cost, 0) };
+  }).filter((g) => g.n > 0);
+  const worst = [...byKind].sort((a, b) => b.cost - a.cost)[0];
+  const headlineText: Record<TournamentMistakeKind, (n: number) => string> = {
+    "wrong-side": (n) => `You traded the wrong way in ${plural(n, "pricing round")}`,
+    "missed-edge": (n) => `You passed on a real edge in ${plural(n, "pricing round")}`,
+    news: (n) => `You called the news the wrong way in ${plural(n, "round")}`,
+    estimate: (n) => `Your estimates were far off in ${plural(n, "round")}`,
+  };
+  const headline: ReviewHeadline = worst
+    ? {
+        text: headlineText[worst.k](worst.n),
+        detail: `That cost ${worst.cost} points. All ${plural(misses.length, "mistake")} together cost ${misses.reduce((s, m) => s + m.cost, 0)} points against playing every round right.`,
+      }
+    : { clean: true, text: "Clean game: every call right and every estimate close.", detail: `${decisions}/${history.length} right calls, estimates averaged ${avgErr} points off.` };
 
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-        <MatrixTable matrix={matrix} />
-        <Panel title="Round by round" meta={<span className="text-xs text-muted">Open a round for the working</span>}>
-          <div className="space-y-2">
-            {history.map((h, i) => (
-              <RoundBreakdown key={i} outcome={h} matrix={matrix} />
-            ))}
+  return (
+    <GameReview
+      code="TRN"
+      headline={headline}
+      mistakes={mistakeList}
+      top={
+        <FinalBand
+          title="Final score"
+          figure={score}
+          figureLabel={`${history.length} rounds`}
+          actions={<ActionPlate tone="jacket" onClick={onAgain} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <div className="grid grid-cols-3 gap-2">
+            <Stat label="Right calls" value={`${decisions}/${history.length}`} />
+            <Stat label="Good estimates" value={`${estimates}/${history.length}`} />
+            <Stat label="Avg error" value={`${avgErr}`} />
           </div>
-        </Panel>
-      </div>
-    </div>
+        </FinalBand>
+      }
+      recap={{
+        title: "Round by round",
+        children: (
+          <div className="space-y-5">
+            <MatrixTable matrix={matrix} />
+            <div className="space-y-2">
+              {history.map((h, i) => (
+                <RoundBreakdown key={i} outcome={h} matrix={matrix} />
+              ))}
+            </div>
+          </div>
+        ),
+      }}
+    />
   );
 }
 

@@ -36,9 +36,24 @@ const ARCHETYPES: Personality[] = [
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
+/**
+ * Which archetypes sit at the table per difficulty (repeats weight the draw). Medium is the full, uniform pool.
+ * Easy: exploitable styles. Hard: the sound, hard-to-read ones.
+ */
+const POOLS: Record<"easy" | "medium" | "hard", string[]> = {
+  easy: ["Calling station", "Calling station", "Rock", "Maniac"],
+  medium: ARCHETYPES.map((a) => a.style),
+  hard: ["Tight-aggressive", "Solid", "Tricky", "Loose-aggressive"],
+};
+
+/** Monte Carlo run-outs per decision, scaled by difficulty (Hard reads equity more precisely). */
+export const SIM_SCALE: Record<"easy" | "medium" | "hard", number> = { easy: 1, medium: 1, hard: 1.5 };
+
 /** A personality from a random archetype, each trait jittered so no two games share a table image. */
-export function randomPersonality(rand: () => number = Math.random): Personality {
-  const base = ARCHETYPES[Math.floor(rand() * ARCHETYPES.length)];
+export function randomPersonality(rand: () => number = Math.random, level: "easy" | "medium" | "hard" = "medium"): Personality {
+  const pool = POOLS[level];
+  const style = pool[Math.floor(rand() * pool.length)];
+  const base = ARCHETYPES.find((a) => a.style === style)!;
   const j = (x: number) => clamp01(x + (rand() - 0.5) * 0.2);
   return {
     style: base.style,
@@ -165,7 +180,7 @@ function positionFactor(g: Game, seat: number): number {
 }
 
 
-export function decide(g: Game, seat: number, me: Personality, model: HumanModel, rand: () => number = Math.random): Action {
+export function decide(g: Game, seat: number, me: Personality, model: HumanModel, rand: () => number = Math.random, simScale = 1): Action {
   const p = g.players[seat];
   const L = legal(g, seat);
   const pot = potTotal(g);
@@ -230,7 +245,7 @@ export function decide(g: Game, seat: number, me: Personality, model: HumanModel
   }
 
   /* ---------------- postflop ---------------- */
-  const sims = opponents >= 4 ? 220 : 320;
+  const sims = Math.round((opponents >= 4 ? 220 : 320) * simScale);
   const e = clamp01(equity(g, seat, model, sims, rand) + mood);
   // Strength relative to a fair share: 1 is average in a multiway pot.
   const rel = e * (opponents + 1);

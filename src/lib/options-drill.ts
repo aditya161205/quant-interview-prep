@@ -268,3 +268,54 @@ export function parseAnswer(s: string): number | null {
 }
 
 export const isRight = (q: Question, x: number) => Math.abs(x - q.answer) <= q.tol + 1e-9;
+
+/* ----------------------------------------------------------------- review */
+
+/** One question as it was played: what was asked, what was given (null = skipped), how long it took. */
+export type DrillLog = { q: Question; given: number | null; ok: boolean; ms: number };
+
+export interface DrillMiss {
+  log: DrillLog;
+  /** 1-based position in the session. */
+  n: number;
+  skipped: boolean;
+}
+
+export interface TopicReview {
+  topic: string;
+  /** Questions asked / answered right in this topic. */
+  asked: number;
+  right: number;
+  misses: DrillMiss[];
+  wrong: number;
+  skipped: number;
+  /** Ranking weight: wrong answers dominate, then skips, then how weak the topic is. */
+  severity: number;
+  /** Points given up compared with answering all of them right: +1 each, and the penalty too on a wrong one. */
+  cost: number;
+}
+
+/** Misses grouped by topic, worst topic first. `penalty` is whether wrong answers cost a point. */
+export function optionsReview(logs: DrillLog[], penalty: boolean): { topics: TopicReview[]; weakest: TopicReview | null } {
+  const map = new Map<string, TopicReview>();
+  logs.forEach((log, i) => {
+    const t = map.get(log.q.topic) ?? { topic: log.q.topic, asked: 0, right: 0, misses: [], wrong: 0, skipped: 0, severity: 0, cost: 0 };
+    t.asked++;
+    if (log.ok) t.right++;
+    else {
+      const skipped = log.given === null;
+      t.misses.push({ log, n: i + 1, skipped });
+      if (skipped) t.skipped++;
+      else t.wrong++;
+      t.cost += skipped || !penalty ? 1 : 2;
+    }
+    map.set(log.q.topic, t);
+  });
+  const topics = [...map.values()].filter((t) => t.misses.length > 0);
+  for (const t of topics) t.severity = t.wrong * 100 + t.skipped * 10 + (1 - t.right / t.asked) * 10;
+  topics.sort((a, b) => b.severity - a.severity);
+  // Weakest = lowest hit rate among topics asked at least twice, else simply the one with most misses.
+  const repeated = topics.filter((t) => t.asked >= 2).sort((a, b) => a.right / a.asked - b.right / b.asked || b.misses.length - a.misses.length);
+  const weakest = repeated[0] ?? [...topics].sort((a, b) => b.misses.length - a.misses.length)[0] ?? null;
+  return { topics, weakest };
+}

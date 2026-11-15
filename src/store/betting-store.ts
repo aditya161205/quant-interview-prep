@@ -12,10 +12,12 @@ import {
   type Proposition,
   type RoundOutcome,
 } from "@/lib/betting-game";
+import type { Difficulty } from "@/lib/difficulty";
 
 export { STARTING_BANKROLL };
 
 export interface BettingConfig {
+  difficulty: Difficulty;
   rounds: number;
   eventsPerCategory: number;
   roundMinutes: number;
@@ -23,10 +25,18 @@ export interface BettingConfig {
 }
 
 export const DEFAULT_BETTING_CONFIG: BettingConfig = {
+  difficulty: "medium",
   rounds: 6,
   eventsPerCategory: 2,
   roundMinutes: 5,
   skipAnimation: false,
+};
+
+/** Visible setup values applied when a difficulty is chosen. Easy also shows Kelly hints; the odds skew lives in BETTING_TUNING. */
+export const BETTING_PRESETS: Record<Difficulty, Omit<BettingConfig, "skipAnimation">> = {
+  easy: { difficulty: "easy", rounds: 4, eventsPerCategory: 2, roundMinutes: 7 },
+  medium: { difficulty: "medium", rounds: 6, eventsPerCategory: 2, roundMinutes: 5 },
+  hard: { difficulty: "hard", rounds: 8, eventsPerCategory: 3, roundMinutes: 4 },
 };
 
 export const BETTING_OPTIONS = {
@@ -63,10 +73,21 @@ export interface ResolvedLine {
   pnl: number;
 }
 
+export interface SkippedLine {
+  id: string;
+  label: string;
+  b: number;
+  trueProb: number;
+}
+
 export interface RoundResult {
   outcome: RoundOutcome;
   lines: ResolvedLine[];
   roundPnl: number;
+  /** Bankroll when the round began (the base for Kelly sizing). */
+  bankrollBefore: number;
+  /** Clearly +EV board lines (EV >= 10% of stake) you did not bet on. */
+  skipped: SkippedLine[];
 }
 
 interface BettingState {
@@ -96,14 +117,14 @@ interface BettingState {
 }
 
 
-function buildBoard(perCat: number): BoardProp[] {
+function buildBoard(perCat: number, difficulty: Difficulty): BoardProp[] {
   const cats: Category[] = ["Dice", "Cards", "Coins"];
   const out: BoardProp[] = [];
   for (const cat of cats) {
     for (const prop of generateProps(cat, perCat)) {
       // unique id per round position so taken bets map cleanly
       prop.id = `${cat}-${out.length}`;
-      out.push({ prop, odds: skewedOdds(prop.trueProb) });
+      out.push({ prop, odds: skewedOdds(prop.trueProb, difficulty) });
     }
   }
   return out;
@@ -113,10 +134,10 @@ const round2 = (lo: number, hi: number) =>
   Math.round((lo + Math.random() * (hi - lo)) * 100) / 100;
 
 export const useBettingStore = create<BettingState>((set, get) => {
-  function beginRound(round: number, perCat: number) {
+  function beginRound(round: number, perCat: number, difficulty: Difficulty) {
     set({
       round,
-      board: buildBoard(perCat),
+      board: buildBoard(perCat, difficulty),
       putOdds: { b: round2(0.8, 1.2), implied: 0 },
       callOdds: { b: round2(0.85, 1.3), implied: 0 },
       bets: {},
@@ -142,7 +163,7 @@ export const useBettingStore = create<BettingState>((set, get) => {
 
     start: (config) => {
       set({ config, bankroll: STARTING_BANKROLL, peak: STARTING_BANKROLL, history: [] });
-      beginRound(1, config.eventsPerCategory);
+      beginRound(1, config.eventsPerCategory, config.difficulty);
     },
 
     committed: () => {
@@ -216,7 +237,10 @@ export const useBettingStore = create<BettingState>((set, get) => {
 
       const roundPnl = lines.reduce((s, l) => s + l.pnl, 0);
       const newBankroll = Math.max(0, bankroll + roundPnl);
-      const result: RoundResult = { outcome, lines, roundPnl };
+      const skipped: SkippedLine[] = board
+        .filter((bp) => !bets[bp.prop.id] && bp.prop.trueProb * (bp.odds.b + 1) - 1 >= 0.1)
+        .map((bp) => ({ id: bp.prop.id, label: bp.prop.label, b: bp.odds.b, trueProb: bp.prop.trueProb }));
+      const result: RoundResult = { outcome, lines, roundPnl, bankrollBefore: bankroll, skipped };
 
       set({
         phase: "result",
@@ -233,7 +257,7 @@ export const useBettingStore = create<BettingState>((set, get) => {
         set({ phase: "gameover" });
         return;
       }
-      beginRound(round + 1, config.eventsPerCategory);
+      beginRound(round + 1, config.eventsPerCategory, config.difficulty);
     },
 
     endGame: () => set({ phase: "gameover" }),

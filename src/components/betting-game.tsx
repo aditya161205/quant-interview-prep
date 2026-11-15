@@ -6,6 +6,7 @@ import {
   useBettingStore,
   DEFAULT_BETTING_CONFIG,
   BETTING_OPTIONS,
+  BETTING_PRESETS,
   STARTING_BANKROLL,
   type BettingConfig,
   type BoardProp,
@@ -13,13 +14,19 @@ import {
   type RoundResult,
 } from "@/store/betting-store";
 import {
+  isFavourable,
+  kellyFraction,
+  pbtMistakes,
+  evPerUnit,
+  type PbtMistake,
   type Category,
   type RoundOutcome,
 } from "@/lib/betting-game";
 import { cn, formatSigned } from "@/lib/utils";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
-import { ActionPlate, FinalBand, Panel, QuietButton, Scoreboard, Segmented, Stat, Ticket, ToggleRow } from "@/components/pit/game-kit";
+import { GameReview, type Mistake, type ReviewHeadline } from "@/components/game-review";
+import { ActionPlate, DifficultyPicker, FinalBand, Panel, QuietButton, Scoreboard, Segmented, Stat, Ticket, ToggleRow } from "@/components/pit/game-kit";
 
 const CAT_ICON: Record<Category, typeof Dices> = { Dice: Dices, Cards: Spade, Coins: Coins };
 
@@ -73,6 +80,11 @@ function Intro() {
 
   return (
     <Ticket onStart={() => start(config)}>
+      <DifficultyPicker
+        value={config.difficulty}
+        onChange={(d) => setConfig((c) => ({ ...c, ...BETTING_PRESETS[d] }))}
+        hint="Easy: clearer odds edges, more time and a Kelly sizing hint on every line. Hard: thin edges, more events, less time, no hints."
+      />
       <Segmented label="Rounds" options={BETTING_OPTIONS.rounds} value={config.rounds} onChange={(v) => set("rounds", v)} />
       <Segmented label="Events per category" options={BETTING_OPTIONS.eventsPerCategory} value={config.eventsPerCategory} onChange={(v) => set("eventsPerCategory", v)} />
       <Segmented label="Minutes per round" options={BETTING_OPTIONS.roundMinutes} value={config.roundMinutes} onChange={(v) => set("roundMinutes", v)} suffix="m" />
@@ -218,6 +230,8 @@ function TakeButton({ onClick }: { onClick: () => void }) {
 
 function PropRow({ bp }: { bp: BoardProp }) {
   const { bets, placeBet, removeBet } = useBettingStore();
+  const showHint = useBettingStore((s) => s.config.difficulty === "easy");
+  const bankroll = useBettingStore((s) => s.bankroll);
   const taken = bets[bp.prop.id];
   const [stake, setStake] = React.useState("10");
 
@@ -227,6 +241,7 @@ function PropRow({ bp }: { bp: BoardProp }) {
         <span className="text-sm font-semibold leading-snug">{bp.prop.label}</span>
         <OddsPlate b={bp.odds.b} />
       </div>
+      {showHint && <KellyHint bp={bp} bankroll={bankroll} />}
       <div className="flex items-center gap-2">
         {taken ? (
           <TakenPlate stake={taken.stake} onRemove={() => removeBet(bp.prop.id)} />
@@ -243,6 +258,19 @@ function PropRow({ bp }: { bp: BoardProp }) {
         )}
       </div>
     </li>
+  );
+}
+
+/** Easy-mode hint: is the line +EV, and what does full Kelly stake? */
+function KellyHint({ bp, bankroll }: { bp: BoardProp; bankroll: number }) {
+  if (!isFavourable(bp.odds, bp.prop.trueProb)) {
+    return <p className="text-xs font-semibold text-muted">Hint: odds are worse than the true chance. Skip.</p>;
+  }
+  const f = kellyFraction(bp.odds.b, bp.prop.trueProb);
+  return (
+    <p className="text-xs font-semibold text-positive">
+      Hint: +EV. Kelly says {(f * 100).toFixed(0)}% of bankroll, about {Math.floor(f * bankroll)}. Half that is safer.
+    </p>
   );
 }
 
@@ -409,32 +437,164 @@ function GameOver() {
   const totalBets = history.reduce((s, r) => s + r.lines.length, 0);
   const wins = history.reduce((s, r) => s + r.lines.filter((l) => !l.voided && l.won).length, 0);
 
-  return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <FinalBand
-        title="Final bankroll"
-        figure={bankroll}
-        figureLabel={`${formatSigned(net)} net · peak ${peak}`}
-        actions={<ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <div className="grid grid-cols-3 gap-2">
-          <Stat label="Bets placed" value={String(totalBets)} />
-          <Stat label="Bets won" value={`${wins}/${totalBets}`} />
-          <Stat label="Rounds" value={String(history.length)} />
-        </div>
-      </FinalBand>
+  const found = pbtMistakes(history);
+  const list = found.map(toMistake);
+  const worst = [...found].sort((a, b) => b.severity - a.severity)[0];
+  const negEv = found.filter((m) => m.kind === "neg-ev");
+  const expectedLoss = negEv.reduce((s, m) => s + m.cost, 0);
+  const negWon = negEv.filter((m) => m.line?.won).length;
+  const eventBets = history.flatMap((r) => r.lines).filter((l) => l.trueProb !== null && !l.voided).length;
+  const headline: ReviewHeadline = worst
+    ? {
+        text: toMistake(worst).title,
+        detail:
+          negEv.length > 0
+            ? `${negEv.length} of your ${eventBets} event bets were -EV, costing about ${Math.round(expectedLoss)} in expectation${negWon > 0 ? `. ${negWon} of them won anyway, which is luck, not skill` : ""}.`
+            : "Your bets had an edge, but the sizing or the lines you passed on cost you.",
+      }
+    : {
+        clean: true,
+        text: eventBets > 0 ? `Clean book: all ${eventBets} event bets had an edge.` : "No event bets to judge.",
+        detail: "Every bet was +EV and sized sensibly. Any losses were variance, not mistakes.",
+      };
 
-      {history.length > 0 && (
-        <Panel title="Round by round">
-          <div className="space-y-2">
-            {history.map((r, i) => (
-              <RoundBreakdown key={i} index={i} result={r} />
-            ))}
+  return (
+    <GameReview
+      code="PBT"
+      headline={headline}
+      mistakes={list}
+      top={
+        <FinalBand
+          title="Final bankroll"
+          figure={bankroll}
+          figureLabel={`${formatSigned(net)} net · peak ${peak}`}
+          actions={<ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <div className="grid grid-cols-3 gap-2">
+            <Stat label="Bets placed" value={String(totalBets)} />
+            <Stat label="Bets won" value={`${wins}/${totalBets}`} />
+            <Stat label="Rounds" value={String(history.length)} />
           </div>
-        </Panel>
-      )}
+        </FinalBand>
+      }
+      recap={
+        history.length > 0
+          ? {
+              title: "Round by round",
+              children: (
+                <div className="space-y-2">
+                  {history.map((r, i) => (
+                    <RoundBreakdown key={i} index={i} result={r} />
+                  ))}
+                </div>
+              ),
+            }
+          : undefined
+      }
+    />
+  );
+}
+
+/** Two bars on one 0-100% scale: the real chance against the chance the odds imply. */
+function ProbBars({ trueProb, implied, note }: { trueProb: number; implied: number; note: string }) {
+  const rows = [
+    { label: "True chance", v: trueProb, bar: "bg-foreground/40" },
+    { label: "Odds imply", v: implied, bar: implied > trueProb ? "bg-negative" : "bg-positive" },
+  ];
+  return (
+    <div className="space-y-2" role="group" aria-label={note}>
+      {rows.map((r) => (
+        <div key={r.label} className="grid grid-cols-[5.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-3 sm:grid-cols-[7rem_minmax(0,1fr)_4rem]">
+          <span className="text-sm font-bold leading-tight">{r.label}</span>
+          <span aria-hidden className="block h-5 overflow-hidden rounded-[3px] bg-surface-2">
+            <span className={cn("block h-full", r.bar)} style={{ width: `${Math.min(100, r.v * 100)}%` }} />
+          </span>
+          <span className="font-xx text-right text-xl font-black tabular-nums">{(r.v * 100).toFixed(0)}%</span>
+        </div>
+      ))}
     </div>
   );
+}
+
+function toMistake(m: PbtMistake): Mistake {
+  const n = (x: number) => Math.round(x);
+  if (m.kind === "skipped") {
+    const sk = m.skipped ?? [];
+    const top = sk.slice(0, 3);
+    return {
+      id: "pbt-skipped",
+      title: `Passed on ${sk.length} clearly +EV ${sk.length === 1 ? "line" : "lines"}`,
+      severity: m.severity,
+      costText: `−${n(m.cost)}`,
+      costNote: "expected gain missed",
+      visual: (
+        <div className="space-y-4">
+          {top.map((x) => (
+            <div key={`${x.round}-${x.label}`} className="space-y-2">
+              <p className="text-sm font-bold">
+                Round {x.round}: {x.label} <span className="text-muted">at {x.b.toFixed(2)}:1</span>
+              </p>
+              <ProbBars trueProb={x.trueProb} implied={1 / (x.b + 1)} note={`True chance ${(x.trueProb * 100).toFixed(0)} percent against implied ${(100 / (x.b + 1)).toFixed(0)} percent`} />
+            </div>
+          ))}
+          {sk.length > top.length && <p className="text-sm text-muted">Showing the top {top.length} of {sk.length}, ranked by expected gain.</p>}
+        </div>
+      ),
+      did: "Left these lines unbet.",
+      right: "When the true chance beats the odds' implied chance by a clear margin, take it, sized around half Kelly.",
+    };
+  }
+
+  const l = m.line!;
+  const p = l.trueProb as number;
+  const implied = 1 / (l.b + 1);
+  if (m.kind === "neg-ev") {
+    return {
+      id: `pbt-neg-${m.round}-${l.id}`,
+      title: `Round ${m.round}: bet on a -EV line, ${l.label}`,
+      severity: m.severity,
+      costText: `−${n(m.cost)}`,
+      costNote: "expected loss",
+      visual: (
+        <div className="space-y-3">
+          <ProbBars trueProb={p} implied={implied} note={`True chance ${(p * 100).toFixed(0)} percent against implied ${(implied * 100).toFixed(0)} percent`} />
+          <p className="text-sm">
+            Stake <span className="font-xx text-lg font-black tabular-nums">{l.stake}</span> at {l.b.toFixed(2)}:1. Odds imply more than the true chance, so each unit staked loses{" "}
+            {(-evPerUnit(l.b, p) * 100).toFixed(0)}% on average.
+          </p>
+        </div>
+      ),
+      did: `Staked ${l.stake} and ${l.won ? "won " + formatSigned(l.pnl) + " (luck, still a bad bet)" : "lost " + Math.abs(n(l.pnl))}.`,
+      right: "Skip it. Only bet when the true chance is above the implied chance.",
+    };
+  }
+  const kelly = m.kellyStake ?? 0;
+  return {
+    id: `pbt-over-${m.round}-${l.id}`,
+    title: `Round ${m.round}: staked far more than Kelly on ${l.label}`,
+    severity: m.severity,
+    costText: `+${n(m.cost)}`,
+    costNote: "stake over Kelly",
+    visual: (
+      <div className="space-y-3">
+        <ProbBars trueProb={p} implied={implied} note={`True chance ${(p * 100).toFixed(0)} percent against implied ${(implied * 100).toFixed(0)} percent`} />
+        <div className="grid grid-cols-2 gap-2 text-center">
+          <div className="rounded-[8px] bg-surface-2 px-3 py-2">
+            <p className="font-xx text-2xl font-black tabular-nums">{l.stake}</p>
+            <p className="text-sm text-muted">your stake</p>
+          </div>
+          <div className="rounded-[8px] bg-surface-2 px-3 py-2">
+            <p className="font-xx text-2xl font-black tabular-nums">{n(kelly)}</p>
+            <p className="text-sm text-muted">Kelly stake</p>
+          </div>
+        </div>
+      </div>
+    ),
+    did: `Staked ${l.stake}, ${(l.stake / Math.max(1, kelly)).toFixed(1)}x the Kelly size. A good edge, but too much of the bankroll at risk.`,
+    right: `Size near Kelly (${(kellyFraction(l.b, p) * 100).toFixed(0)}% of bankroll, about ${n(kelly)}), or half that to be safe.`,
+    didLabel: "Over-sized",
+    rightLabel: "Kelly sizing",
+  };
 }
 
 function RoundBreakdown({ index, result }: { index: number; result: RoundResult }) {

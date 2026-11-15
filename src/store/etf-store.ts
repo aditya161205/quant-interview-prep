@@ -12,14 +12,23 @@ import {
   type EtfAction,
   type EtfRound,
 } from "@/lib/etf-game";
+import type { Difficulty } from "@/lib/difficulty";
 
 export interface EtfConfig {
+  difficulty: Difficulty;
   rounds: number;
   maxUnits: number;
   seconds: number;
 }
 
-export const DEFAULT_ETF_CONFIG: EtfConfig = { rounds: 6, maxUnits: 20, seconds: 30 };
+/** Visible setup values applied when a difficulty is chosen (hidden bot/quote knobs live in ETF_TUNING). */
+export const ETF_PRESETS: Record<Difficulty, EtfConfig> = {
+  easy: { difficulty: "easy", rounds: 4, maxUnits: 10, seconds: 45 },
+  medium: { difficulty: "medium", rounds: 6, maxUnits: 20, seconds: 30 },
+  hard: { difficulty: "hard", rounds: 8, maxUnits: 30, seconds: 20 },
+};
+
+export const DEFAULT_ETF_CONFIG: EtfConfig = { difficulty: "medium", rounds: 6, maxUnits: 20, seconds: 30 };
 
 type Phase = "intro" | "trading" | "result" | "gameover";
 
@@ -43,6 +52,9 @@ export interface RoundRecord {
   pnl: number;
   speed: number;
   correct: boolean;
+  /** Whether you were the first trader (earned the bonus), and who was if not. */
+  first: boolean;
+  firstName: string | null;
 }
 
 interface EtfState {
@@ -75,7 +87,7 @@ export const useEtfStore = create<EtfState>((set, get) => {
     set({
       round,
       data,
-      botPlans: bots.map((b) => makeBotPlan(b, data, config.maxUnits)),
+      botPlans: bots.map((b) => makeBotPlan(b, data, config.maxUnits, config.difficulty)),
       results: null,
       phase: "trading",
       roundStart: Date.now(),
@@ -122,6 +134,8 @@ export const useEtfStore = create<EtfState>((set, get) => {
       pnl: youPnl,
       speed,
       correct: action === optimalAction(data),
+      first: firstName === "You",
+      firstName,
     };
 
     set({
@@ -149,7 +163,7 @@ export const useEtfStore = create<EtfState>((set, get) => {
       const totals: Record<string, number> = { You: 0 };
       for (const b of bots) totals[b] = 0;
       set({ config, bots, totals, history: [], round: 0, results: null });
-      beginRound(1, dealFirstRound());
+      beginRound(1, dealFirstRound(config.difficulty));
     },
 
     submitTrade: (action, units) => {
@@ -169,7 +183,7 @@ export const useEtfStore = create<EtfState>((set, get) => {
         set({ phase: "gameover" });
         return;
       }
-      beginRound(round + 1, nextEtfRound(data));
+      beginRound(round + 1, nextEtfRound(data, config.difficulty));
     },
 
     endGame: () => set({ phase: "gameover" }),

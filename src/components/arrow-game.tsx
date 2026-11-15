@@ -4,13 +4,20 @@ import * as React from "react";
 import { RotateCcw, Flag, ArrowLeft, ArrowRight, Minus, X } from "lucide-react";
 import {
   ARROW_OPTIONS,
+  ARROW_PRESETS,
   DEFAULT_ARROW_CONFIG,
+  ARROW_MISTAKE_ORDER,
+  CENTER_INDEX,
   GRID_COLS,
+  arrowMisses,
+  correctResponse,
   isCorrect,
   keyToDir,
   makeTrials,
   summarize,
   type ArrowConfig,
+  type ArrowMiss,
+  type ArrowMistakeKind,
   type CellKind,
   type Dir,
   type Response,
@@ -19,9 +26,10 @@ import {
 } from "@/lib/arrow-game";
 import { cn } from "@/lib/utils";
 import { Countdown } from "@/components/countdown";
+import { GameReview, type Mistake, type ReviewHeadline } from "@/components/game-review";
 import { useRecordGame } from "@/store/practice-store";
 import { useHideRulesWhile } from "@/components/how-to-play";
-import { ActionPlate, FinalBand, Panel, QuietButton, Scoreboard, Segmented, Stat, Ticket } from "@/components/pit/game-kit";
+import { ActionPlate, DifficultyPicker, FinalBand, Panel, QuietButton, Scoreboard, Segmented, Stat, Ticket, type Difficulty } from "@/components/pit/game-kit";
 
 type Phase = "intro" | "countdown" | "playing" | "over";
 
@@ -78,7 +86,12 @@ export function ArrowGame() {
 
 function Intro({ saved, onStart }: { saved: ArrowConfig; onStart: (c: ArrowConfig) => void }) {
   const [config, setConfig] = React.useState<ArrowConfig>(saved);
+  const [difficulty, setDifficulty] = React.useState<Difficulty>("medium");
   const set = <K extends keyof ArrowConfig>(k: K, v: ArrowConfig[K]) => setConfig((c) => ({ ...c, [k]: v }));
+  const pick = (d: Difficulty) => {
+    setDifficulty(d);
+    setConfig(ARROW_PRESETS[d]);
+  };
   const totalSec = Math.round(config.rounds * config.roundSeconds);
 
   return (
@@ -95,6 +108,11 @@ function Intro({ saved, onStart }: { saved: ArrowConfig; onStart: (c: ArrowConfi
           </span>
         }
       >
+        <DifficultyPicker
+          value={difficulty}
+          onChange={pick}
+          hint="Sets rounds and time per round, and how often you must hold back (✕) and how many flankers point the other way."
+        />
         <Segmented label="Rounds" options={ARROW_OPTIONS.rounds} value={config.rounds} onChange={(v) => set("rounds", v)} />
         <Segmented label="Seconds per round" options={ARROW_OPTIONS.roundSeconds} value={config.roundSeconds} onChange={(v) => set("roundSeconds", v)} suffix="s" />
       </Ticket>
@@ -289,26 +307,132 @@ function Kbd({ children }: { children: React.ReactNode }) {
 
 /* --------------------------------- game over ------------------------- */
 
+const DIR_WORD: Record<Dir, string> = { left: "left", right: "right" };
+const keyWord = (r: Response) => (r === null ? "nothing" : DIR_WORD[r]);
+
+/** The grid as the player saw it, middle cell outlined. Described in words for screen readers. */
+function MiniGrid({ trial }: { trial: Trial }) {
+  const around = trial.isNoGo ? "X symbols" : trial.grid.filter((c, k) => k !== CENTER_INDEX && c === "dash").length > 10 ? "dashes" : "arrows";
+  return (
+    <div role="img" aria-label={`Grid: middle arrow points ${trial.center}, surrounded by ${around}`} className="grid gap-1" style={{ gridTemplateColumns: `repeat(${GRID_COLS}, minmax(0, 1fr))` }}>
+      {trial.grid.map((kind, i) => {
+        const Icon = CELL_ICON[kind];
+        const mid = i === CENTER_INDEX;
+        return (
+          <div key={i} aria-hidden className={cn("grid aspect-square place-items-center rounded-[3px]", mid ? "bg-surface outline outline-3 outline-foreground z-10" : "bg-surface-2")}>
+            <Icon className={cn("h-3.5 w-3.5 sm:h-4 sm:w-4", mid ? "text-foreground" : "text-muted")} strokeWidth={mid ? 3 : 2.5} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function KeyChip({ r, tone }: { r: Response; tone: "good" | "bad" }) {
+  const Icon = r === "left" ? ArrowLeft : r === "right" ? ArrowRight : Minus;
+  return (
+    <span className={cn("inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-sm font-black text-white", tone === "good" ? "bg-positive" : "bg-negative")}>
+      <Icon aria-hidden className="h-4 w-4" strokeWidth={3} />
+      {r === null ? "Nothing" : r === "left" ? "Left" : "Right"}
+    </span>
+  );
+}
+
+function MissExample({ m }: { m: ArrowMiss }) {
+  const right = correctResponse(m.trial);
+  return (
+    <li className="min-w-0 rounded-[8px] bg-surface-2 p-3">
+      <p className="font-x mb-2 text-sm font-extrabold">Round {m.round}</p>
+      <MiniGrid trial={m.trial} />
+      <div className="mt-3 space-y-1.5 text-sm">
+        <p className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted">You:</span>
+          <KeyChip r={m.response} tone="bad" />
+          <span className="sr-only">You pressed {keyWord(m.response)}.</span>
+        </p>
+        <p className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted">Right:</span>
+          <KeyChip r={right} tone="good" />
+          <span className="sr-only">The right key was {keyWord(right)}.</span>
+        </p>
+        {m.rtMs !== null && <p className="text-muted">{Math.round(m.rtMs)} ms</p>}
+      </div>
+    </li>
+  );
+}
+
+const SHOWN = 3;
+
+function missMistake(kind: ArrowMistakeKind, items: ArrowMiss[]): Mistake {
+  const n = items.length;
+  const times = `${n} ${n === 1 ? "time" : "times"}`;
+  const copy: Record<ArrowMistakeKind, { title: string; did: string; right: string; tie: number }> = {
+    "no-go": { title: `Pressed a key on ${n} no-go ${n === 1 ? "round" : "rounds"}`, did: "Pressed a direction while the middle arrow was boxed in by X.", right: "Press nothing. X around the middle arrow means hold back.", tie: 0.4 },
+    flanker: { title: `Flanker arrows fooled you ${times}`, did: "Followed the crowd: pressed the way the surrounding arrows pointed.", right: "Look only at the boxed middle cell and ignore everything around it.", tie: 0.3 },
+    wrong: { title: `Pressed the wrong direction ${times}`, did: "Pressed the opposite way to the middle arrow.", right: "Read the middle arrow, then press that side.", tie: 0.2 },
+    missed: { title: `Ran out of time on ${n} ${n === 1 ? "round" : "rounds"}`, did: "No key pressed before the round ended.", right: "Answer sooner. A late answer scores the same as a wrong one.", tie: 0.1 },
+  };
+  const c = copy[kind];
+  const rest = items.slice(SHOWN);
+  return {
+    id: `arw-${kind}`,
+    title: c.title,
+    severity: n * 10 + c.tie,
+    costText: `−${n * 10} pts`,
+    costNote: `${n} x 10`,
+    visual: (
+      <div className="space-y-3">
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {items.slice(0, SHOWN).map((m) => (
+            <MissExample key={m.round} m={m} />
+          ))}
+        </ul>
+        {rest.length > 0 && (
+          <p className="text-sm text-muted">
+            Showing {kind === "flanker" ? "the most misleading" : "the first"} {SHOWN} of {n}. Also rounds {rest.map((m) => m.round).sort((a, b) => a - b).slice(0, 12).join(", ")}
+            {rest.length > 12 ? "…" : ""}.
+          </p>
+        )}
+      </div>
+    ),
+    did: c.did,
+    right: c.right,
+  };
+}
+
 function GameOver({ logs, roundMs, onAgain }: { logs: RoundLog[]; roundMs: number; onAgain: () => void }) {
   useRecordGame();
   const s = summarize(logs, roundMs);
   const savedSec = s.savedMs / 1000;
+  const groups = arrowMisses(logs);
+  const kinds = ARROW_MISTAKE_ORDER.filter((k) => groups[k].length > 0);
+  const total = kinds.reduce((a, k) => a + groups[k].length, 0);
+  const mistakeList = kinds.map((k) => missMistake(k, groups[k]));
+  const worst = [...mistakeList].sort((a, b) => b.severity - a.severity)[0];
+  const headline: ReviewHeadline = worst
+    ? { text: worst.title, detail: `${total} of ${s.total} rounds went wrong. Each one costs the 10 points a correct answer earns, plus its speed bonus.` }
+    : { clean: true, text: "Clean run: every round right.", detail: `${s.total} of ${s.total} correct${s.avgRtMs != null ? `, averaging ${s.avgRtMs} ms` : ""}.` };
 
   return (
-    <div className="mx-auto max-w-4xl">
-      <FinalBand
-        title={`${s.correct}/${s.total} correct`}
-        figure={s.score}
-        figureLabel="Score"
-        actions={<ActionPlate tone="jacket" onClick={onAgain} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat label="Accuracy" value={`${(s.accuracy * 100).toFixed(0)}%`} />
-          <Stat label="Time saved" value={`${savedSec.toFixed(1)}s`} />
-          <Stat label="Avg speed" value={s.avgRtMs != null ? `${s.avgRtMs}ms` : "—"} />
-          <Stat label="Held back" value={`${s.noGoCorrect}/${s.noGoTotal}`} />
-        </div>
-      </FinalBand>
-    </div>
+    <GameReview
+      code="ARW"
+      headline={headline}
+      mistakes={mistakeList}
+      top={
+        <FinalBand
+          title={`${s.correct}/${s.total} correct`}
+          figure={s.score}
+          figureLabel="Score"
+          actions={<ActionPlate tone="jacket" onClick={onAgain} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <Stat label="Accuracy" value={`${(s.accuracy * 100).toFixed(0)}%`} />
+            <Stat label="Time saved" value={`${savedSec.toFixed(1)}s`} />
+            <Stat label="Avg speed" value={s.avgRtMs != null ? `${s.avgRtMs}ms` : "—"} />
+            <Stat label="Held back" value={`${s.noGoCorrect}/${s.noGoTotal}`} />
+          </div>
+        </FinalBand>
+      }
+    />
   );
 }

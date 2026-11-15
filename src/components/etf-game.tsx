@@ -5,6 +5,7 @@ import { RotateCcw, ArrowRight, Lock, CheckCircle2, Zap, AlertTriangle, Flag } f
 import {
   useEtfStore,
   DEFAULT_ETF_CONFIG,
+  ETF_PRESETS,
   type EtfConfig,
   type PlayerResult,
   type RoundRecord,
@@ -15,12 +16,17 @@ import {
   MAX_UNITS_OPTIONS,
   SECONDS_OPTIONS,
   optimalAction,
+  etfMistakes,
+  type EtfAction,
+  type EtfMistake,
 } from "@/lib/etf-game";
 import { cn } from "@/lib/utils";
 import { useRecordGame } from "@/store/practice-store";
+import { GameReview, PriceLine, type Mistake, type PriceMark, type ReviewHeadline } from "@/components/game-review";
 import { useHideRulesWhile } from "@/components/how-to-play";
 import {
   ActionPlate,
+  DifficultyPicker,
   FinalBand,
   Note,
   Panel,
@@ -96,6 +102,11 @@ function Intro() {
 
   return (
     <Ticket onStart={() => start(config)}>
+      <DifficultyPicker
+        value={config.difficulty}
+        onChange={(d) => setConfig(ETF_PRESETS[d])}
+        hint="Easy: slow, noisy bots and big mispricings. Hard: fast, sharp bots, small mispricings and a short timer."
+      />
       <Segmented label="Rounds" options={ROUND_OPTIONS} value={config.rounds} onChange={(v) => set("rounds", v)} />
       <Segmented label="Max units" options={MAX_UNITS_OPTIONS} value={config.maxUnits} onChange={(v) => set("maxUnits", v)} />
       <Segmented label="Timer" options={SECONDS_OPTIONS} value={config.seconds} onChange={(v) => set("seconds", v)} suffix="s" />
@@ -307,8 +318,67 @@ function ResultFooter() {
 
 /* ------------------------------- game over --------------------------- */
 
+const verb = (a: EtfAction) => (a === "buy" ? "Bought" : a === "sell" ? "Sold" : "Skipped");
+const imperative = (a: EtfAction) => (a === "buy" ? "Buy at the ask" : a === "sell" ? "Sell at the bid" : "Skip");
+
+function toMistake(m: EtfMistake): Mistake {
+  const rightEdge = m.best === "buy" ? m.nav - m.etfAsk : m.best === "sell" ? m.etfBid - m.nav : 0;
+  const myEdge = m.action === "buy" ? m.nav - m.etfAsk : m.action === "sell" ? m.etfBid - m.nav : 0;
+  const askTone = m.best === "buy" ? "good" : m.action === "buy" && myEdge < 0 ? "bad" : "neutral";
+  const bidTone = m.best === "sell" ? "good" : m.action === "sell" && myEdge < 0 ? "bad" : "neutral";
+  const marks: PriceMark[] = [
+    { label: "ETF ask", value: m.etfAsk, tone: askTone, from: askTone === "neutral" ? undefined : m.nav },
+    { label: "True NAV", value: m.nav, tone: "gold" },
+    { label: "ETF bid", value: m.etfBid, tone: bidTone, from: bidTone === "neutral" ? undefined : m.nav },
+  ];
+  marks.sort((a, b) => b.value - a.value);
+  const visual = (
+    <PriceLine
+      marks={marks}
+      format={money}
+      ariaLabel={`Round ${m.round}: ETF ask ${money(m.etfAsk)}, true NAV ${money(m.nav)}, ETF bid ${money(m.etfBid)}`}
+    />
+  );
+  const act = m.action === "skip" ? (m.timedOut ? "Timed out without trading" : "Skipped") : `${verb(m.action)} ${m.units} at ${money(m.action === "buy" ? m.etfAsk : m.etfBid)}`;
+  const round = `Round ${m.round}`;
+  const id = `etf-${m.round}`;
+  const costText = signed$(-m.cost);
+  switch (m.kind) {
+    case "wrong-side":
+      return {
+        id, title: `${round}: wrong side, you should have said ${m.best}`, severity: m.cost, costText, costNote: "vs best move", visual,
+        did: `${act}: ${money(Math.abs(myEdge))} per unit worse than NAV. Round ${signed$(m.pnl)}.`,
+        right: `${imperative(m.best)} (${money(rightEdge)} per unit of edge): about ${signed$(m.bestPnl)} at ${m.refUnits} units.`,
+      };
+    case "no-edge":
+      return {
+        id, title: `${round}: traded with no edge`, severity: m.cost, costText, costNote: "lost", visual,
+        did: `${act}: ${money(Math.abs(myEdge))} per unit worse than NAV, plus the $${TX_COST} fee. Round ${signed$(m.pnl)}.`,
+        right: "Skip. NAV sits inside the bid and ask, so there is nothing to take.",
+      };
+    case "thin-edge":
+      return {
+        id, title: `${round}: edge too small for the fee`, severity: m.cost, costText, costNote: "lost", visual,
+        did: `${act}: edge ${money(myEdge)} x ${m.units} = ${money(myEdge * m.units)}, under the $${TX_COST} fee. Round ${signed$(m.pnl)}.`,
+        right: `Skip, or size up to at least ${Math.floor(TX_COST / Math.max(myEdge, 0.01)) + 1} units to clear the fee.`,
+      };
+    case "missed":
+      return {
+        id, title: `${round}: skipped a trade with edge`, severity: m.cost, costText, costNote: "profit missed", visual,
+        did: m.timedOut ? "Timer ran out with no trade." : "Skipped.",
+        right: `${imperative(m.best)}: ${money(rightEdge)} per unit, about ${signed$(m.bestPnl)} at ${m.refUnits} units after the fee.`,
+      };
+    default:
+      return {
+        id, title: `${round}: right trade, too slow`, severity: m.cost, costText, costNote: "bonus missed", visual,
+        did: `${act}. ${m.firstName} got there first and took the 20% bonus.`,
+        right: "Same trade, sooner: the first trader earns 20% extra on the profit.",
+      };
+  }
+}
+
 function GameOver() {
-  const { totals, bots, history, reset } = useEtfStore();
+  const { totals, bots, history, reset, config } = useEtfStore();
   useRecordGame();
   const ranked = ["You", ...bots]
     .map((name) => ({ name, isYou: name === "You", total: totals[name] ?? 0 }))
@@ -316,35 +386,61 @@ function GameOver() {
 
   const youRank = ranked.findIndex((r) => r.isYou) + 1;
   const youTotal = totals["You"] ?? 0;
-  const correct = history.filter((h) => h.correct).length;
   const skipped = history.filter((h) => h.action === "skip").length;
   const traded = history.filter((h) => h.action !== "skip");
   const avgSpeed = traded.length ? (traded.reduce((s, h) => s + h.speed, 0) / traded.length).toFixed(1) : "—";
 
-  return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <FinalBand
-        title={`You finished ${ordinal(youRank)}`}
-        figure={total$(youTotal)}
-        figureLabel="Your P&L"
-        actions={<ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
-      >
-        <Standings rows={ranked.map((p) => ({ name: p.name, score: total$(p.total), you: p.isYou }))} />
-        <div className="grid grid-cols-3 gap-2">
-          <Stat label="Correct trades" value={`${correct}/${history.length}`} />
-          <Stat label="Avg speed" value={avgSpeed === "—" ? "—" : `${avgSpeed}s`} />
-          <Stat label="Skipped" value={String(skipped)} />
-        </div>
-      </FinalBand>
+  const found = etfMistakes(history, config.maxUnits, config.seconds);
+  const goodCalls = history.length - found.length;
+  const byKind = (k: EtfMistake["kind"]) => found.filter((m) => m.kind === k);
+  const cost = (k: EtfMistake["kind"]) => byKind(k).reduce((a, m) => a + m.cost, 0);
+  const rounds = (k: number) => `${k} ${k === 1 ? "round" : "rounds"}`;
+  const worst = (["missed", "wrong-side", "no-edge", "thin-edge", "slow"] as const).filter((k) => byKind(k).length).sort((a, b) => cost(b) - cost(a))[0];
+  const headlines: Record<EtfMistake["kind"], string> = {
+    missed: `You missed ${byKind("missed").length} ${byKind("missed").length === 1 ? "trade" : "trades"} that had edge`,
+    "wrong-side": `You traded the wrong side in ${rounds(byKind("wrong-side").length)}`,
+    "no-edge": `You traded with no real edge in ${rounds(byKind("no-edge").length)}`,
+    "thin-edge": `${rounds(byKind("thin-edge").length)} had edge too small to cover the $${TX_COST} fee`,
+    slow: `You were beaten to ${byKind("slow").length} good ${byKind("slow").length === 1 ? "trade" : "trades"}`,
+  };
+  const headline: ReviewHeadline = worst
+    ? {
+        text: headlines[worst],
+        detail: `${found.length} of ${history.length} rounds went wrong, costing about $${Math.round(found.reduce((a, m) => a + m.cost, 0))} against the best play.`,
+      }
+    : { clean: true, text: "Every round called right. No money left on the table.", detail: `${goodCalls} of ${history.length} rounds graded clean, fee included.` };
 
-      <Panel title="Round by round">
-        <ol className="divide-y divide-border">
-          {history.map((r) => (
-            <RecapRow key={r.round} record={r} />
-          ))}
-        </ol>
-      </Panel>
-    </div>
+  return (
+    <GameReview
+      code="ETF"
+      headline={headline}
+      mistakes={found.map(toMistake)}
+      recap={{
+        title: "All rounds",
+        children: (
+          <ol className="divide-y divide-border">
+            {history.map((r) => (
+              <RecapRow key={r.round} record={r} />
+            ))}
+          </ol>
+        ),
+      }}
+      top={
+        <FinalBand
+          title={`You finished ${ordinal(youRank)}`}
+          figure={total$(youTotal)}
+          figureLabel="Your P&L"
+          actions={<ActionPlate tone="jacket" onClick={reset} label="Play again" icon={<RotateCcw className="h-5 w-5" />} className="min-w-56" />}
+        >
+          <Standings rows={ranked.map((p) => ({ name: p.name, score: total$(p.total), you: p.isYou }))} />
+          <div className="grid grid-cols-3 gap-2">
+            <Stat label="Clean rounds" value={`${goodCalls}/${history.length}`} />
+            <Stat label="Avg speed" value={avgSpeed === "—" ? "—" : `${avgSpeed}s`} />
+            <Stat label="Skipped" value={String(skipped)} />
+          </div>
+        </FinalBand>
+      }
+    />
   );
 }
 

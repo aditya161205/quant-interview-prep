@@ -41,10 +41,27 @@ const STYLES: FiggiePersona[] = [
   { style: "Cautious", edge: 4, spread: 5, activity: 0.35, readsFlow: 0.4 },
 ];
 
-export function randomFiggiePersona(rand: () => number = Math.random): FiggiePersona {
+/** How sharp the bots are. Medium is the original tuning; easy bots need bigger edges and quote wider; hard bots are the reverse. */
+export type BotSkill = "easy" | "medium" | "hard";
+const SKILL: Record<BotSkill, { edge: number; spread: number; activity: number; readsFlow: number }> = {
+  easy: { edge: 1.5, spread: 1.4, activity: 0.75, readsFlow: 0.6 },
+  medium: { edge: 1, spread: 1, activity: 1, readsFlow: 1 },
+  hard: { edge: 0.7, spread: 0.8, activity: 1.15, readsFlow: 1.3 },
+};
+/** Multiplier on the gap between bot ticks (700-2300ms): hard bots act faster. */
+export const BOT_PACE: Record<BotSkill, number> = { easy: 1, medium: 1, hard: 0.6 };
+
+export function randomFiggiePersona(rand: () => number = Math.random, skill: BotSkill = "medium"): FiggiePersona {
   const b = STYLES[Math.floor(rand() * STYLES.length)];
   const j = (x: number, k: number) => Math.max(0.1, x * (1 + (rand() - 0.5) * k));
-  return { style: b.style, edge: j(b.edge, 0.6), spread: j(b.spread, 0.5), activity: Math.min(0.95, j(b.activity, 0.4)), readsFlow: j(b.readsFlow, 0.5) };
+  const k = SKILL[skill];
+  return {
+    style: b.style,
+    edge: j(b.edge, 0.6) * k.edge,
+    spread: j(b.spread, 0.5) * k.spread,
+    activity: Math.min(0.95, j(b.activity, 0.4) * k.activity),
+    readsFlow: j(b.readsFlow, 0.5) * k.readsFlow,
+  };
 }
 
 /* ----------------------------------------------------------------- beliefs */

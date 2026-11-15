@@ -8,6 +8,19 @@
 /*  50/50 coin-flip between favourable and unfavourable.               */
 /* ------------------------------------------------------------------ */
 
+import type { Difficulty } from "@/lib/difficulty";
+
+/**
+ * Hidden strength knob: the house's relative odds skew is
+ * edgeMin + rand * edgeRange. Bigger skew = clearer favourable/unfavourable
+ * lines. Medium is the original 12%-32%.
+ */
+export const BETTING_TUNING: Record<Difficulty, { edgeMin: number; edgeRange: number }> = {
+  easy: { edgeMin: 0.2, edgeRange: 0.2 },
+  medium: { edgeMin: 0.12, edgeRange: 0.2 },
+  hard: { edgeMin: 0.06, edgeRange: 0.1 },
+};
+
 export type Category = "Dice" | "Cards" | "Coins";
 export type Suit = "♠" | "♥" | "♦" | "♣";
 
@@ -206,9 +219,10 @@ export interface Odds {
  * (implied < true → your edge) and unfavourable, with a clear edge so the
  * 2-decimal rounding can never flip which side it lands on.
  */
-export function skewedOdds(trueProb: number): Odds {
+export function skewedOdds(trueProb: number, difficulty: Difficulty = "medium"): Odds {
+  const t = BETTING_TUNING[difficulty];
   const favourable = Math.random() < 0.5;
-  const edge = 0.12 + Math.random() * 0.2; // 12%–32% relative shift
+  const edge = t.edgeMin + Math.random() * t.edgeRange; // relative shift (medium 12%–32%)
   const factor = favourable ? 1 - edge : 1 + edge;
   const targetImplied = clamp(trueProb * factor, 0.02, 0.97);
   const b = Math.max(0.1, Math.round(((1 - targetImplied) / targetImplied) * 100) / 100);
@@ -228,4 +242,80 @@ export function kellyFraction(b: number, trueProb: number) {
 /** PnL of a single resolved bet. */
 export function betPnl(won: boolean, stake: number, b: number) {
   return won ? stake * b : -stake;
+}
+
+/* -------------------------------- review -------------------------------- */
+
+export interface PbtLine {
+  id: string;
+  label: string;
+  stake: number;
+  b: number;
+  trueProb: number | null; // null for put/call specials
+  won: boolean;
+  voided: boolean;
+  pnl: number;
+}
+
+export interface PbtRound {
+  lines: PbtLine[];
+  bankrollBefore: number;
+  skipped: { id: string; label: string; b: number; trueProb: number }[];
+}
+
+/** Expected profit per unit staked: p(b+1) - 1. */
+export const evPerUnit = (b: number, p: number) => p * (b + 1) - 1;
+
+export type PbtMistakeKind = "neg-ev" | "oversized" | "skipped";
+
+export interface PbtMistake {
+  kind: PbtMistakeKind;
+  /** 1-based round the mistake happened in (0 for the skipped roll-up). */
+  round: number;
+  line?: PbtLine;
+  skipped?: { round: number; label: string; b: number; trueProb: number; kellyStake: number }[];
+  /** neg-ev: expected loss. oversized: stake above Kelly. skipped: expected gain forgone at half-Kelly. */
+  cost: number;
+  severity: number;
+  kellyStake?: number;
+}
+
+/**
+ * Classify betting mistakes.
+ *  - neg-ev: stake x (1 - p(b+1)) > 0 is the expected loss. Severity = that expected loss, whether or not the bet won.
+ *  - oversized: +EV, but stake > 2x the Kelly stake (kellyFraction x bankroll at round start) and the excess is at
+ *    least 5% of bankroll. Cost = the excess stake (capital at risk, not a loss); severity = 20% of it, so it
+ *    ranks below real expected losses. Under-betting is never flagged. A +EV bet that lost is variance, never flagged.
+ *  - skipped: one roll-up of clearly +EV lines (EV >= 10%) left on the board. Cost = expected gain at a half-Kelly stake.
+ */
+export function pbtMistakes(rounds: PbtRound[]): PbtMistake[] {
+  const out: PbtMistake[] = [];
+  const skipped: NonNullable<PbtMistake["skipped"]> = [];
+  rounds.forEach((r, i) => {
+    for (const l of r.lines) {
+      if (l.voided || l.trueProb === null) continue;
+      const ev = evPerUnit(l.b, l.trueProb);
+      if (ev < -1e-9) {
+        const cost = l.stake * -ev;
+        out.push({ kind: "neg-ev", round: i + 1, line: l, cost, severity: cost });
+      } else {
+        const kellyStake = kellyFraction(l.b, l.trueProb) * r.bankrollBefore;
+        const excess = l.stake - kellyStake;
+        if (l.stake > 2 * kellyStake && excess >= 0.05 * r.bankrollBefore) {
+          out.push({ kind: "oversized", round: i + 1, line: l, cost: excess, severity: excess * 0.2, kellyStake });
+        }
+      }
+    }
+    for (const sk of r.skipped) {
+      const kellyStake = kellyFraction(sk.b, sk.trueProb) * r.bankrollBefore;
+      skipped.push({ round: i + 1, label: sk.label, b: sk.b, trueProb: sk.trueProb, kellyStake });
+    }
+  });
+  if (skipped.length > 0) {
+    const gain = (x: (typeof skipped)[number]) => (x.kellyStake / 2) * evPerUnit(x.b, x.trueProb);
+    skipped.sort((a, b) => gain(b) - gain(a));
+    const cost = skipped.reduce((s, x) => s + gain(x), 0);
+    out.push({ kind: "skipped", round: 0, skipped, cost, severity: cost });
+  }
+  return out;
 }
