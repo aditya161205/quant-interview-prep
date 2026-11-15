@@ -62,7 +62,7 @@ function Step({ track: t, index: i, step }: { track: Track; index: number; step:
   };
   const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
 
-  const look = TRACK_JACKET[t.id] ?? { color: "#1d3fbf", code: "P" };
+  const look = TRACK_JACKET[t.id] ?? { color: "#5c2a4d", ink: "#ffffff", code: "P" };
   const tabs = [
     { id: "learn", label: "Learn", meta: read ? "Read" : "" },
     ...(step.n_q > 0 ? [{ id: "check", label: "Check yourself", meta: `${doneQ}/${step.n_q}` }] : []),
@@ -71,13 +71,13 @@ function Step({ track: t, index: i, step }: { track: Track; index: number; step:
 
   return (
     <div>
-      <header className="full-bleed text-white" style={{ background: look.color }}>
+      <header className="full-bleed" style={{ background: look.color, color: look.ink }}>
         <div className="mx-auto max-w-[96rem] px-4 pb-8 pt-7 sm:px-6">
           <Link href={`/paths/${t.id}`} className="inline-flex items-center gap-1.5 text-sm font-bold opacity-80 hover:opacity-100">
             <ArrowLeft className="h-4 w-4" /> {t.title}
           </Link>
           <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-center">
-            <span className="font-code grid h-16 min-w-[5.5rem] shrink-0 place-items-center rounded-[4px] bg-white text-2xl font-black tabular-nums" style={{ color: look.color }}>
+            <span className="font-code grid h-16 min-w-[5.5rem] shrink-0 place-items-center rounded-[4px] text-2xl font-black tabular-nums" style={{ background: look.ink, color: look.color }}>
               {String(i + 1).padStart(2, "0")}
             </span>
             <div className="min-w-0">
@@ -169,8 +169,8 @@ function Step({ track: t, index: i, step }: { track: Track; index: number; step:
           )}
           <Link
             href={next ? `/paths/${t.id}/${next.id}` : `/paths/${t.id}`}
-            className="rounded-2xl p-5 text-right text-white shadow-(--shadow-card) transition hover:-translate-y-0.5"
-            style={{ background: look.color }}
+            className="rounded-2xl p-5 text-right shadow-(--shadow-card) transition hover:-translate-y-0.5"
+            style={{ background: look.color, color: look.ink }}
           >
             <span className="font-x text-xs font-extrabold uppercase tracking-[0.08em] opacity-85">{next ? "Next step →" : "Path complete →"}</span>
             <span className="font-x mt-1 block font-extrabold">{next ? next.title : "Back to the path"}</span>

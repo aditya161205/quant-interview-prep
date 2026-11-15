@@ -40,19 +40,19 @@ export function TrackView({ trackId }: { trackId: string }) {
             </div>
           );
         }
-        const look = TRACK_JACKET[t.id] ?? { color: "#1d3fbf", code: "P" };
+        const look = TRACK_JACKET[t.id] ?? { color: "#5c2a4d", ink: "#ffffff", code: "P" };
         const p = trackPct(t);
         const next = nextStep(t);
         return (
           <div>
-            <header className="full-bleed mb-8 text-white" style={{ background: look.color }}>
+            <header className="full-bleed mb-8" style={{ background: look.color, color: look.ink }}>
               <div className="mx-auto max-w-[96rem] px-4 py-9 sm:px-6 sm:py-11">
                 <Link href="/paths" className="inline-flex items-center gap-1.5 text-sm font-bold opacity-80 hover:opacity-100">
                   <ArrowLeft className="h-4 w-4" /> All paths
                 </Link>
                 <div className="mt-5 grid gap-8 lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-end">
                   <div className="flex items-center gap-5">
-                    <span className="font-code grid h-16 min-w-[5.5rem] place-items-center rounded-[4px] bg-white text-2xl font-black" style={{ color: look.color }}>
+                    <span className="font-code grid h-16 min-w-[5.5rem] place-items-center rounded-[4px] text-2xl font-black" style={{ background: look.ink, color: look.color }}>
                       {look.code}
                     </span>
                     <div>
@@ -68,8 +68,8 @@ export function TrackView({ trackId }: { trackId: string }) {
                     <ProgressBar value={p} onJacket />
                     <Link
                       href={`/paths/${t.id}/${next.id}`}
-                      className="font-x mt-4 flex h-12 items-center justify-between rounded-[6px] bg-white px-5 font-bold transition hover:brightness-95"
-                      style={{ color: look.color }}
+                      className="font-x mt-4 flex h-12 items-center justify-between rounded-[6px] px-5 font-bold transition hover:brightness-95"
+                      style={{ background: look.ink, color: look.color }}
                     >
                       <span className="truncate">
                         {p > 0 ? "Continue" : "Start"}: {next.title}
@@ -106,9 +106,9 @@ export function TrackView({ trackId }: { trackId: string }) {
                       <span
                         className={cn(
                           "font-code grid h-10 w-12 place-items-center rounded-[4px] text-base font-black tabular-nums",
-                          k >= 1 ? "text-white" : "bg-surface-2 text-foreground",
+                          k >= 1 ? "" : "bg-surface-2 text-foreground",
                         )}
-                        style={k >= 1 ? { background: look.color } : undefined}
+                        style={k >= 1 ? { background: look.color, color: look.ink } : undefined}
                       >
                         {k >= 1 ? <Check className="h-5 w-5" /> : String(i + 1).padStart(2, "0")}
                       </span>

@@ -62,7 +62,7 @@
 
 /* Section jackets: Dashboard floor green, Practice red, Paths blue, Games gold, account navy. */
 :root[data-section="practice"] { --jacket: #c8102e; }
-:root[data-section="paths"] { --jacket: #1d3fbf; }
+:root[data-section="paths"] { --jacket: #5c2a4d; } /* deep plum */
 /* Games wears floor green. Black-on-yellow made this the only jacket with dark
    ink, and the ten code plates landed as black bricks. Green is dark enough for
    white ink, so all three jackets now carry text the same way.

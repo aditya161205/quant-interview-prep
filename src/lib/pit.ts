@@ -40,7 +40,8 @@ export const POKER = { href: "/poker", code: "PKR", title: "Poker", kind: "No-li
 export const FREE_GAMES = 2;
 
 /** Each path wears its own jacket inside the blue Paths section. */
-export const TRACK_JACKET: Record<string, { color: string; code: string }> = {
-  trader: { color: "#1d3fbf", code: "QT" },
-  researcher: { color: "#5b2bb8", code: "QR" },
+/** `ink` is the text colour on the jacket; badges flip it (ink background, jacket-coloured code). */
+export const TRACK_JACKET: Record<string, { color: string; ink: string; code: string }> = {
+  trader: { color: "#5c2a4d", ink: "#ffffff", code: "QT" },
+  researcher: { color: "#0f6e6e", ink: "#ffffff", code: "QR" },
 };

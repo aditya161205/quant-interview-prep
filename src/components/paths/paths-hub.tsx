@@ -24,7 +24,7 @@ export function PathsHub() {
 
 /** A path as a jacket: its colour fills the panel, its badge code leads. */
 function TrackJacket({ track: t }: { track: Track }) {
-  const look = TRACK_JACKET[t.id] ?? { color: "#1b2a4a", code: t.title.slice(0, 2).toUpperCase() };
+  const look = TRACK_JACKET[t.id] ?? { color: "#1b2a4a", ink: "#ffffff", code: t.title.slice(0, 2).toUpperCase() };
   const p = trackPct(t);
   const next = nextStep(t);
   const stats = [
@@ -35,9 +35,9 @@ function TrackJacket({ track: t }: { track: Track }) {
   ] as const;
 
   return (
-    <section className="flex min-w-0 flex-col rounded-2xl p-7 text-white shadow-(--shadow-card) sm:p-9" style={{ background: look.color }}>
+    <section className="flex min-w-0 flex-col rounded-2xl p-7 shadow-(--shadow-card) sm:p-9" style={{ background: look.color, color: look.ink }}>
       <div className="flex flex-wrap items-center gap-5 sm:flex-nowrap">
-        <span className="font-code grid h-16 min-w-[5.5rem] shrink-0 place-items-center rounded-[4px] bg-white text-2xl font-black" style={{ color: look.color }}>
+        <span className="font-code grid h-16 min-w-[5.5rem] shrink-0 place-items-center rounded-[4px] text-2xl font-black" style={{ background: look.ink, color: look.color }}>
           {look.code}
         </span>
         <h2 className="font-xx min-w-0 text-[1.7rem] font-black leading-[0.95] tracking-[-0.02em] sm:text-[2rem] lg:text-[1.7rem] xl:text-[2rem]">{t.title}</h2>
@@ -46,7 +46,7 @@ function TrackJacket({ track: t }: { track: Track }) {
 
       <dl className="mt-7 grid grid-cols-2 overflow-hidden sm:grid-cols-4 rounded-[6px] bg-black/20">
         {stats.map(([n, label], i) => (
-          <div key={label} className={`px-3 py-4 ${i ? "sm:border-l sm:border-white/15" : ""}`}>
+          <div key={label} className={`px-3 py-4 ${i ? "sm:border-l sm:border-current/15" : ""}`}>
             <dd className="font-xx text-2xl font-black tabular-nums">{n}</dd>
             <dt className="mt-1 text-[0.65rem] font-bold uppercase tracking-[0.08em] opacity-80">{label}</dt>
           </div>
@@ -64,14 +64,14 @@ function TrackJacket({ track: t }: { track: Track }) {
       <div className="mt-8 flex flex-wrap gap-3">
         <Link
           href={`/paths/${t.id}/${next.id}`}
-          className="font-x inline-flex h-12 items-center gap-2 rounded-[6px] bg-white px-6 font-bold transition hover:brightness-95"
-          style={{ color: look.color }}
+          className="font-x inline-flex h-12 items-center gap-2 rounded-[6px] px-6 font-bold transition hover:brightness-95"
+          style={{ background: look.ink, color: look.color }}
         >
           {p > 0 ? "Continue" : "Start"} <ArrowRight className="h-4 w-4" />
         </Link>
         <Link
           href={`/paths/${t.id}`}
-          className="font-x inline-flex h-12 items-center rounded-[6px] border-[1.5px] border-white px-6 font-bold transition hover:bg-white/15"
+          className="font-x inline-flex h-12 items-center rounded-[6px] border-[1.5px] border-current px-6 font-bold transition hover:bg-current/15"
         >
           All {t.steps.length} steps
         </Link>

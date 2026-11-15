@@ -128,7 +128,7 @@ export function HomeFloor({ pro }: { pro: boolean }) {
       </section>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <section className="min-w-0 rounded-2xl bg-[#1d3fbf] p-5 text-white sm:p-7 shadow-(--shadow-card) lg:col-span-7">
+        <section className="min-w-0 rounded-2xl bg-[#5c2a4d] p-5 text-white sm:p-7 shadow-(--shadow-card) lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <h2 className="font-xx text-2xl font-black uppercase tracking-[-0.01em] sm:text-3xl">Paths</h2>
             <Link href="/paths" className="text-sm font-bold opacity-85 hover:opacity-100">
@@ -145,8 +145,8 @@ export function HomeFloor({ pro }: { pro: boolean }) {
                   className="group grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 sm:gap-x-5 rounded-[8px] bg-white/10 p-4 transition-colors hover:bg-white/15"
                 >
                   <span
-                    className="font-code row-span-2 grid h-12 min-w-14 place-items-center rounded-[4px] bg-white text-lg font-black sm:h-14 sm:min-w-[4.5rem] sm:text-xl"
-                    style={{ color: TRACK_JACKET[t.id]?.color }}
+                    className="font-code row-span-2 grid h-12 min-w-14 place-items-center rounded-[4px] text-lg font-black sm:h-14 sm:min-w-[4.5rem] sm:text-xl"
+                    style={{ background: TRACK_JACKET[t.id]?.ink, color: TRACK_JACKET[t.id]?.color }}
                   >
                     {TRACK_JACKET[t.id]?.code}
                   </span>
