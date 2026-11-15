@@ -76,8 +76,10 @@ export const webhookSignatureValid = (raw: string, signature: string) =>
 /** Mirrors a Razorpay subscription into our table, keyed by the user id stored in its notes. */
 export async function saveSubscription(s: RzpSubscription, userId = s.notes?.user_id) {
   if (!userId) return;
-  // Before Razorpay sets current_end (right after the first charge), grant one month so access starts immediately.
-  const end = s.current_end ? new Date(s.current_end * 1000) : new Date(Date.now() + 31 * 86_400_000);
+  // Right after the first charge Razorpay may not have set current_end yet, so a live subscription gets one month to
+  // start immediately. Any other status with no paid-through date (say, cancelled before paying) gets no access.
+  const live = s.status === "active" || s.status === "authenticated";
+  const end = s.current_end ? new Date(s.current_end * 1000) : live ? new Date(Date.now() + 31 * 86_400_000) : new Date();
   const { error } = await getAdminClient()
     .from("subscriptions")
     .upsert({ user_id: userId, subscription_id: s.id, status: s.status, current_end: end.toISOString(), updated_at: new Date().toISOString() });

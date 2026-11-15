@@ -89,7 +89,7 @@ routes read it, using a service-role key, and answers are checked server-side.
 ## Subscriptions (Razorpay)
 
 Pro costs ₹1,499 a month and unlocks: the 80% of problems that are locked (a fixed random 20% stay free),
-every Paths step after "Python for quants", and the last four market-making games. **Nothing is locked until
+every Paths step after "Python for quants", and all but the first two market-making games. **Nothing is locked until
 the three Razorpay variables below are set**, so you can deploy first and switch payments on later.
 
 1. **Supabase:** run `supabase/schema.sql` again. It adds the `subscriptions` table.

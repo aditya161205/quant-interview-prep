@@ -37,11 +37,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
     return json({ ok: true });
   }
 
-  const { user, sub } = await getAccess();
+  const { user, pro, sub } = await getAccess();
   if (!user) return json({ error: "Sign in first." }, 401);
 
   try {
     if (action === "subscribe") {
+      // A second subscription would charge the same person twice.
+      if (pro) return json({ error: "You're already on Pro." }, 409);
       const s = await createSubscription(user.id);
       return json({ subscriptionId: s.id, keyId: razorpayKeyId, email: user.email ?? "" });
     }
@@ -60,7 +62,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
       if (!sub) return json({ error: "No subscription to cancel." }, 404);
       // Cancels at the end of the paid month; access lasts until then.
       const s = await razorpay<Parameters<typeof saveSubscription>[0]>(`subscriptions/${sub.subscription_id}/cancel`, { cancel_at_cycle_end: 1 });
-      await saveSubscription(s, user.id);
+      // Razorpay keeps it "active" until the cycle ends and sends no event when a cancel is scheduled,
+      // so record it here or the page would keep saying it renews.
+      await saveSubscription({ ...s, status: "cancelled" }, user.id);
       return json({ ok: true });
     }
   } catch (e) {
