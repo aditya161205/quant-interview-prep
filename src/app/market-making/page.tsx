@@ -8,15 +8,12 @@ export const metadata = {
   title: "Games — QuantPrep",
 };
 
-const FLOOR_GREEN = "#0c6b45";
-const POKER_TEAL = "#0e6f7a";
-
-/** The pits: one row per game on a trading board, each with its logo. */
+/** The pits: one card per game, each with a drawing of how it plays. */
 export default async function MarketMakingHub() {
   const pro = await hasPro();
   const rows = [
-    ...GAMES.map((g, i) => ({ ...g, locked: !pro && i >= FREE_GAMES, plate: FLOOR_GREEN })),
-    { ...POKER, locked: false, plate: POKER_TEAL },
+    ...GAMES.map((g, i) => ({ ...g, access: i < FREE_GAMES ? ("free" as const) : pro ? ("pro" as const) : ("locked" as const) })),
+    { ...POKER, access: "free" as const, poker: true },
   ];
   return (
     <div>
@@ -32,7 +29,7 @@ export default async function MarketMakingHub() {
       <Suspense fallback={<div className="h-64 animate-pulse rounded-2xl bg-surface shadow-(--shadow-card)" />}>
         <GamesBrowser rows={rows} />
       </Suspense>
-      <p className="mt-4 text-xs text-muted">Firm names come from public interview reports; tap one to see the source.</p>
+      <p className="mt-4 text-xs text-muted">Firm names come from public interview reports.</p>
     </div>
   );
 }

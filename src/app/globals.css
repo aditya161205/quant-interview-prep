@@ -27,6 +27,9 @@
   --hint-ink: #7a5600;        /* amber text that must pass 4.5:1 */
   --gold-wash: #fff8e6;       /* hover on gold surfaces */
   --green-wash: #edf6f1;      /* hover on the games board */
+  --games-accent: #0c6b45;    /* game cards: the drawing accent, pills and Play */
+  --games-accent-ink: #ffffff;
+  --poker-accent: #0e6f7a;
   --row-hover: rgba(15, 19, 26, 0.03);
   --jacket-text: var(--jacket); /* the jacket as text on a plain surface */
   --viz-1: #2a78d6;           /* chart series 1 (validated pair with --viz-2, light + dark) */
@@ -51,6 +54,9 @@
   --hint-ink: #f5c75a;
   --gold-wash: #2b2617;
   --green-wash: #16241d;
+  --games-accent: #4cc38a;
+  --games-accent-ink: #0d1a13;
+  --poker-accent: #4fbcc7;
   --row-hover: rgba(255, 255, 255, 0.04);
   --jacket-text: color-mix(in srgb, var(--jacket) 45%, #ffffff);
   --viz-1: #3987e5;
@@ -60,9 +66,9 @@
   color-scheme: dark;
 }
 
-/* Section jackets: Dashboard floor green, Practice red, Paths blue, Games gold, account navy. */
+/* Section jackets: Dashboard floor green, Practice red, Paths violet, Desk plum, Games gold, account navy. */
 :root[data-section="practice"] { --jacket: #c8102e; }
-:root[data-section="paths"] { --jacket: #5c2a4d; } /* deep plum */
+:root[data-section="paths"] { --jacket: #5b2bb8; } /* violet (was the Desk colour) */
 /* Games wears floor green. Black-on-yellow made this the only jacket with dark
    ink, and the ten code plates landed as black bricks. Green is dark enough for
    white ink, so all three jackets now carry text the same way.
@@ -75,7 +81,7 @@
 :root[data-section="home"] { --jacket: #23262c; }
 :root[data-section="account"] { --jacket: #1b2a4a; }
 :root[data-section="poker"] { --jacket: #0e6f7a; }
-:root[data-section="desk"] { --jacket: #5b2bb8; }
+:root[data-section="desk"] { --jacket: #5c2a4d; } /* deep plum (was the Paths colour) */
 
 /* Expose tokens to Tailwind's utility engine */
 @theme inline {

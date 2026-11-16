@@ -62,7 +62,7 @@ function Step({ track: t, index: i, step }: { track: Track; index: number; step:
   };
   const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
 
-  const look = TRACK_JACKET[t.id] ?? { color: "#5c2a4d", ink: "#ffffff", code: "P" };
+  const look = TRACK_JACKET[t.id] ?? { color: "#5b2bb8", ink: "#ffffff", code: "P" };
   const tabs = [
     { id: "learn", label: "Learn", meta: read ? "Read" : "" },
     ...(step.n_q > 0 ? [{ id: "check", label: "Check yourself", meta: `${doneQ}/${step.n_q}` }] : []),

@@ -40,7 +40,7 @@ export function TrackView({ trackId }: { trackId: string }) {
             </div>
           );
         }
-        const look = TRACK_JACKET[t.id] ?? { color: "#5c2a4d", ink: "#ffffff", code: "P" };
+        const look = TRACK_JACKET[t.id] ?? { color: "#5b2bb8", ink: "#ffffff", code: "P" };
         const p = trackPct(t);
         const next = nextStep(t);
         return (
