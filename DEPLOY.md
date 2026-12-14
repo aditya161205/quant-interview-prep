@@ -110,3 +110,23 @@ Test with Razorpay's test keys and test cards, then go live:
    Delete them before launch if they aren't real customers.
 
 To give an account Pro free, add its Google email to `PRO_EMAILS` (comma-separated) in Vercel and redeploy.
+
+## Moving to Mumbai (ap-south-1 / bom1)
+
+Server code is pinned to Mumbai by `vercel.json` (`"regions": ["bom1"]`). A Supabase project can't change
+region, so the database moves to a new project:
+
+1. **Supabase:** create a new project in **South Asia (Mumbai)**. In its SQL Editor run `supabase/schema.sql`,
+   then `supabase/problems.sql`. Don't import the problems CSV; the script copies it.
+2. **Copy the data:** export `OLD_DB_URL` and `NEW_DB_URL` (see the top of
+   [`scripts/migrate-supabase.sh`](scripts/migrate-supabase.sh)), then run `bash scripts/migrate-supabase.sh`.
+   It copies auth users, progress, saved code, subscriptions and problems, then prints row counts.
+3. **Google sign-in:** in Google Cloud Console add `https://<new-ref>.supabase.co/auth/v1/callback` as a
+   redirect URI (keep the old one until the switch is done). In the new project, enable the Google provider
+   with the same Client ID/Secret, and set **Authentication → URL Configuration** (Site URL + redirect URLs) as in step 5.
+4. **Vercel:** replace `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`
+   with the new project's values, then deploy this branch.
+5. **Check:** sign in with Google, confirm your progress and Pro status are there, solve a problem.
+   Then pause the Tokyo project and keep it as a backup.
+
+Everyone is signed out once (the new project has different signing keys). Razorpay needs no change.
